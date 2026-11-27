@@ -11,7 +11,7 @@ import streamlit as st
 from google import genai
 
 # ---------- Settings (change here only) ----------
-MODEL = os.environ.get("KHULASA_MODEL", "gemini-2.5-flash")  # check the current free model name
+MODEL = os.environ.get("KHULASA_MODEL", "gemini-3.8-flash")  # check the current free model name
 MAX_MB = 25            # fixed rule: file size limit
 MAX_MINUTES = 90       # fixed rule: duration limit for the prototype
 MAX_RETRIES = 2        # retries when the AI returns a bad format
