@@ -12,8 +12,6 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import streamlit as st
-from google import genai
-from google.genai import types
 
 # ---------------- إعدادات التطبيق ----------------
 MODEL = os.environ.get("NAQI_MODEL", "gemini-3.8-flash")
@@ -163,6 +161,8 @@ def is_temporary_api_error(error):
 
 
 def make_config(low_thinking):
+    from google.genai import types
+
     kwargs = {"response_mime_type": "application/json"}
     if low_thinking:
         # أقل مستوى «تفكير» داخلي يختصر زمن الاستجابة في هذه المهمة.
@@ -174,6 +174,8 @@ def make_config(low_thinking):
 
 
 def build_audio_part(client, audio_bytes, suffix):
+    from google.genai import types
+
     """الملفات الصغيرة تُرسل مباشرة (أسرع). الكبيرة تُرفع عبر Files API وننتظر جاهزيتها."""
     mime = MIME.get(suffix, "audio/mpeg")
     if len(audio_bytes) <= INLINE_LIMIT_MB * 1024 * 1024:
@@ -217,6 +219,8 @@ def process(client, audio_bytes, suffix, subject, duration=None,
         length = f"{int(duration)} seconds" if duration else "unknown"
         prompt = PROMPT.format(subject=subject.strip() or "unspecified", length=length)
         max_seconds = (duration if duration else MAX_MINUTES * 60) + 5
+
+        from google.genai import types
 
         low_thinking = hasattr(types, "ThinkingConfig")
 
@@ -468,7 +472,7 @@ WAVE_ICON = _wave_icon()
 
 CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Tajawal:wght@400;700;800&display=swap');
 html, body, [class*="css"], .stApp, button, input, textarea { font-family: 'Tajawal', 'IBM Plex Sans Arabic', sans-serif !important; }
 .stApp {
   direction: rtl; text-align: right; color: #e6efff; isolation: isolate;
@@ -530,8 +534,16 @@ a[href*="streamlit.io"], button[title="View fullscreen"] { display: none !import
 .st-key-upload_card [data-testid="stFileUploaderDropzone"] button {
   border-radius: 12px; border: 1px solid rgba(79,216,255,.6); background: rgba(79,216,255,.12); color: #fff;
 }
-div[data-testid="stTextInput"] input { border-radius: 14px; background: rgba(255,255,255,.06); border: 1px solid rgba(120,170,255,.4); color: #fff; }
 div[data-testid="stTextInput"] label p { color: #cfe0ff; }
+div[data-testid="stTextInputRootElement"] { position: relative; border-radius: 14px; background: rgba(255,255,255,.08) !important;
+  border: 1px solid rgba(120,170,255,.5) !important; }
+div[data-testid="stTextInputRootElement"]:focus-within { border-color: #4fd8ff !important; box-shadow: 0 0 12px rgba(79,216,255,.35); }
+div[data-testid="stTextInputRootElement"] [data-baseweb="base-input"], div[data-testid="stTextInputRootElement"] [data-baseweb="input"] { background: transparent !important; }
+div[data-testid="stTextInput"] input { color: #fff !important; -webkit-text-fill-color: #fff !important; caret-color: #4fd8ff;
+  background: transparent !important; padding-left: 7.5rem; font-weight: 500; }
+div[data-testid="stTextInput"] input::placeholder { color: #8fa4d4 !important; -webkit-text-fill-color: #8fa4d4 !important; opacity: 1; }
+div[data-testid="InputInstructions"] { position: absolute !important; left: 10px; right: auto; top: 50%; bottom: auto; transform: translateY(-50%);
+  font-size: .7rem; color: #8fa4d4; pointer-events: none; direction: ltr; white-space: nowrap; }
 .file-chip { background: rgba(255,255,255,.06); border: 1px solid rgba(79,216,255,.35); border-radius: 16px;
   padding: .7rem 1rem; margin: .4rem 0 .8rem; color: #dbe7ff; font-size: .95rem; unicode-bidi: plaintext; }
 .file-chip .ok { color: #5df0c0; font-weight: 700; display: block; margin-bottom: .15rem; }
@@ -573,10 +585,10 @@ div[data-testid="stTextInput"] label p { color: #cfe0ff; }
 .cn { flex: 1; height: 2px; margin-top: 31px; background: linear-gradient(90deg, #4fd8ff, #8a6bff); box-shadow: 0 0 10px rgba(110,170,255,.7); }
 .status-note { color: #8fa4d4; font-size: .8rem; text-align: center; margin-top: .8rem; }
 
-.st-key-show_side { border: 1.5px solid #4fd8ff; border-radius: 14px; padding: .55rem .9rem; margin: .5rem 0 .8rem;
-  background: rgba(79,216,255,.1); box-shadow: 0 0 14px rgba(79,216,255,.25); }
-.st-key-show_side label p, .st-key-show_side p { color: #fff !important; font-weight: 700; font-size: 1rem; }
-.st-key-show_side [data-baseweb="checkbox"] > div:first-child { border: 1.5px solid #7fe3ff; }
+.st-key-side_box { border: 1.5px solid #4fd8ff; border-radius: 14px; padding: .6rem 1rem; margin: .5rem 0 .8rem;
+  background: rgba(79,216,255,.1); box-shadow: 0 0 14px rgba(79,216,255,.25); overflow: hidden; }
+.st-key-side_box label, .st-key-side_box [data-testid="stWidgetLabel"] { width: 100%; }
+.st-key-side_box p { color: #fff !important; font-weight: 700; font-size: 1rem; margin: 0; }
 .section-title { color: #fff; font-size: 1.35rem; font-weight: 800; margin: 1.4rem 0 .6rem; text-shadow: 0 0 14px rgba(79,216,255,.25); }
 .res-file { color: #9db5e6; font-size: .85rem; margin-bottom: .4rem; unicode-bidi: plaintext; }
 .stats { display: flex; gap: .7rem; margin: .4rem 0 1rem; }
@@ -598,12 +610,12 @@ div[data-testid="stTextInput"] label p { color: #cfe0ff; }
 
 
 def find_logo():
-    """يبحث عن ملف الشعار بجانب app.py وفي مجلد التشغيل (الداكن أولاً)."""
+    """يبحث عن ملف الشعار بجانب app.py وفي مجلد التشغيل (WebP الأخف أولاً ثم PNG)."""
     folders = []
     for folder in (Path(__file__).resolve().parent, Path.cwd()):
         if folder not in folders:
             folders.append(folder)
-    for name in ("naqi_logo_dark.png", "naqi_logo.png"):
+    for name in ("naqi_logo_dark.webp", "naqi_logo_dark.png", "naqi_logo.png"):
         for folder in folders:
             path = folder / name
             if path.is_file():
@@ -611,13 +623,20 @@ def find_logo():
     return None
 
 
+@st.cache_data(show_spinner=False)
+def _logo_data_uri(path_str, mtime):
+    """يُحوَّل الملف إلى data-URI مرة واحدة؛ يتغير المفتاح (mtime) فور استبدال الصورة فيُعاد تحميلها."""
+    path = Path(path_str)
+    mime = "image/webp" if path.suffix == ".webp" else "image/png"
+    return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"
+
+
 def build_brand():
-    """يُقرأ الملف في كل تشغيل (بلا تخزين مؤقت) فيظهر الشعار الجديد فور رفعه."""
     path = find_logo()
     if path is not None:
         try:
-            data = base64.b64encode(path.read_bytes()).decode()
-            return f'<div class="brand"><img class="logo-img" alt="NAQI" src="data:image/png;base64,{data}"></div>'
+            uri = _logo_data_uri(str(path), path.stat().st_mtime)
+            return f'<div class="brand"><img class="logo-img" alt="NAQI" decoding="async" src="{uri}"></div>'
         except OSError:
             pass
     return (
@@ -639,8 +658,7 @@ UPLOAD_HEAD = (
     f'<span class="pill">MP3 {NOTE_ICON}</span></div>'
 )
 UPLOAD_FOOT = (
-    f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجابايت و{MAX_MINUTES} دقيقة<br>'
-    f'<span style="direction:ltr;unicode-bidi:isolate">{FORMATS_TEXT}</span></div>'
+    f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجابايت و{MAX_MINUTES} دقيقة</div>'
 )
 FOOTER = ""
 
@@ -680,11 +698,7 @@ def steps_html(active, percent=0, last_log=""):
     c0 = CHECK_ICON if done0 else ARROW_ICON
     cls0 = "" if done0 else "on"
     cls1 = "wave" + ("" if active >= 1 else " dim")
-    note = (
-        "نوشك على الانتهاء... قد يتأخر قليلاً عند ازدحام الخدمة."
-        if percent >= 90
-        else "النسبة تقديرية حسب طول التسجيل. يمكنك تحديث الصفحة دون أن تضيع النتيجة."
-    )
+    note = "نوشك على الانتهاء... قد يتأخر قليلاً عند ازدحام الخدمة." if percent >= 90 else ""
     return (
         '<div class="prog"><div class="prog-row">'
         f'<div class="p-main"><div class="p-title"><span>جاري تحليل المحاضرة...</span><b>{percent}%</b></div>'
@@ -783,7 +797,8 @@ def show_results(job_id):
     if sum(s["confidence"] for s in segments) / len(segments) < 0.6:
         st.warning("درجة الثقة منخفضة (جودة الصوت أو وضوح الكلام)؛ راجع المقاطع قبل الاعتماد عليها.")
 
-    show_all = st.toggle("اعرض المقاطع الجانبية أيضاً", value=False, key="show_side")
+    with st.container(key="side_box"):
+        show_all = st.toggle("اعرض المقاطع الجانبية أيضاً", value=False, key="show_side")
     for item in segments:
         if not (item["relevant"] or show_all):
             continue
@@ -831,6 +846,9 @@ if not api_key:
 
 @st.cache_resource(show_spinner=False)
 def get_client(key):
+    from google import genai
+    from google.genai import types
+
     return genai.Client(api_key=key, http_options=types.HttpOptions(timeout=TIMEOUT_MS))
 
 
