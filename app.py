@@ -24,7 +24,7 @@ MAX_MINUTES = 60
 MAX_RETRIES = 7
 TIMEOUT_MS = 100_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
 JOB_DEADLINE_S = 300
-HEDGE_S = 25            # إن لم يصل رد خلال هذه المدة نرسل لنموذج ثانٍ بالتوازي     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
+HEDGE_S = 12            # إن لم يصل رد خلال هذه المدة نرسل لنموذج ثانٍ بالتوازي     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
 JOB_TTL_S = 2 * 3600     # مدة بقاء النتيجة في ذاكرة الخادم
 MAX_JOBS = 6
 INLINE_LIMIT_MB = 18     # أقل من هذا الحجم يُرسل مباشرة بلا خطوة رفع منفصلة (أسرع)
@@ -45,14 +45,14 @@ or SIDE-TALK (jokes, attendance, small talk, unrelated stories, logistics noise)
 Then write a short Arabic summary only for relevant segments.
 CONSTRAINTS:
 - Do NOT transcribe the whole lecture. Return only segments, short summaries and questions.
-- Aim for segments of roughly 1 to 8 minutes, at most 20 segments.
+- Aim for segments of roughly 2 to 8 minutes, at most 12 segments.
 - Use only what is said in the audio. Never invent facts.
 - Times are integer seconds from the start of the audio. start < end.
-- Summary: one or two short Arabic sentences, plain Modern Standard Arabic.
+- Summary: ONE short Arabic sentence (max 25 words), plain Modern Standard Arabic.
 - If you are unsure, set "relevant" to true and lower "confidence".
 - Keep English technical terms in English letters (e.g. Machine Learning).
 - If the audio is noisy, still do your best and lower "confidence". Never refuse.
-- Also list every question asked to the class (by students or the lecturer) with its time.
+- Also list questions asked to the class (max 10) with their time, each under 20 words.
 FORMAT: return ONLY valid JSON, no extra text:
 {{"segments": [{{"start": 0, "end": 60, "relevant": true, "confidence": 0.9, "summary": "..."}}],
  "questions": [{{"time": 120, "text": "..."}}]}}
@@ -228,7 +228,14 @@ def process(client, audio_bytes, suffix, subject, duration=None,
                         contents=[prompt, audio_part],
                         config=make_config(think),
                     )
-                    return validate(parse_json(response.text), max_seconds)
+                    text = response.text
+                    if not text:
+                        try:
+                            reason = response.candidates[0].finish_reason
+                        except Exception:
+                            reason = "unknown"
+                        raise ValueError(f"رد فارغ من النموذج (finish_reason={reason})")
+                    return validate(parse_json(text), max_seconds)
                 except Exception as error:
                     if think and "thinking" in str(error).lower():
                         think = False  # النموذج لا يدعم الإعداد: أعد المحاولة بدونه
@@ -368,14 +375,28 @@ def letter_svg(ch):
     for i, segs in enumerate(cols):
         for r1, r2 in segs:
             bars += (
-                f'<rect class="eq" style="animation-delay:{i * 0.15:.2f}s" x="{i * 12 + 1}" '
-                f'y="{r1 * 10}" width="10" height="{(r2 - r1) * 10:g}" rx="5" fill="url(#lb)"/>'
+                f'<rect class="eq" style="animation-delay:{i * 0.15:.2f}s" x="{i * 11 + 1}" '
+                f'y="{r1 * 10}" width="9" height="{(r2 - r1) * 10:g}" rx="4.5" fill="url(#lb)"/>'
             )
     return (
-        f'<svg class="lt" viewBox="0 0 {len(cols) * 12 + 1} 74" xmlns="http://www.w3.org/2000/svg">'
+        f'<svg class="lt" viewBox="0 0 {len(cols) * 11 + 1} 74" xmlns="http://www.w3.org/2000/svg">'
         '<defs><linearGradient id="lb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4f73b8"/>'
         f'<stop offset="1" stop-color="#2f4a82"/></linearGradient></defs>{bars}</svg>'
     )
+
+
+
+def wave_svg(side, n=14):
+    """موجة صوتية تتلاشى نحو الطرف، تحيط بالاسم فيبدو كمقطع تسجيل."""
+    bars = ""
+    for i in range(n):
+        k = i / (n - 1)  # 0 عند الحرف، 1 عند الطرف
+        h = max(8, 54 * (1 - k) ** 0.8 * (0.55 + 0.45 * abs(math.sin(i * 1.7 + (2 if side else 0)))))
+        x = (n - 1 - i) * 9 if side == "l" else i * 9
+        bars += (f'<rect class="eq" style="animation-delay:{i * 0.1:.2f}s" x="{x + 1}" y="{37 - h / 2:.1f}" '
+                 f'width="5" height="{h:.1f}" rx="2.5" fill="#7d9fe0" fill-opacity="{0.95 - k * 0.6:.2f}"/>')
+    return (f'<svg class="wv" viewBox="0 0 {n * 9 + 1} 74" preserveAspectRatio="none" '
+            f'xmlns="http://www.w3.org/2000/svg">{bars}</svg>')
 
 
 # حرف Q على شكل قطرة ماء بذيل صغير
@@ -455,13 +476,15 @@ a[href*="streamlit.io"], button[title="View fullscreen"] { display: none !import
 .brand { text-align: center; margin-bottom: .1rem; }
 
 .wordmark {
-  direction: ltr; display: inline-flex; align-items: center; justify-content: center;
+  direction: ltr; display: flex; width: 100%; align-items: center; justify-content: center;
   font-family: 'Montserrat', 'IBM Plex Sans Arabic', sans-serif; font-weight: 800;
-  font-size: clamp(3.6rem, 19vw, 6rem); line-height: 1; letter-spacing: .1em; color: #2f4a82;
+  font-size: clamp(2.7rem, 13.5vw, 5.4rem); line-height: 1; letter-spacing: .1em; color: #2f4a82;
   margin-top: .2rem;
 }
 .wordmark { gap: .16em; filter: drop-shadow(0 8px 12px rgba(63,94,155,.25)); margin-top: 1rem; }
-.wordmark .lt { height: .92em; width: auto; }
+.wordmark .lt { height: .92em; width: auto; flex: none; }
+.wordmark .wv { flex: 1 1 0; min-width: 24px; max-width: 160px; height: .7em; }
+.brand { padding: 0 .4rem; }
 .wordmark .q-drop { height: 1.02em; width: .9em; transform: translateY(.06em); }
 .eq { transform-box: fill-box; transform-origin: center; animation: nq-eq 2.4s ease-in-out infinite; }
 @keyframes nq-eq { 50% { transform: scaleY(.86); } }
@@ -587,7 +610,7 @@ div[data-testid="stTextInput"] input {
 
 HEADER = (
     f'{build_deco()}<div class="brand"><div class="wordmark">'
-    f'{letter_svg("N")}{letter_svg("A")}{letter_svg("Q")}{letter_svg("I")}</div></div>'
+    f'{wave_svg("l")}{letter_svg("N")}{letter_svg("A")}{letter_svg("Q")}{letter_svg("I")}{wave_svg("r")}</div></div>'
     f'<div class="hero"><div class="orn"><span class="ln"></span>{drop_svg(22)}<span class="ln"></span></div>'
     '<h1>مساعدك الذكي لتفريغ المحاضرات وتلخيصها</h1>'
     '</div>'
@@ -607,14 +630,16 @@ FOOTER = ""
 
 
 def job_percent(job):
-    """نسبة تقديرية: Gemini لا يُرجع تقدماً حقيقياً، فنقدّر من زمن المعالجة المتوقع لطول التسجيل."""
+    """نسبة تقديرية (Gemini لا يُرجع تقدماً حقيقياً): بداية سريعة ثم زحف ناعم لا يتوقف عند 90."""
     if job["status"] != "running":
         return 100
     elapsed = time.time() - job["created"]
     if job["stage"] == "preparing":
-        return min(10, int(elapsed * 2))
-    expected = max(30.0, 20 + (job.get("duration") or 600) * 0.1)
-    return min(95, 10 + int(85 * (1 - math.exp(-elapsed / expected))))
+        return min(10, int(elapsed * 3))
+    expected = min(150.0, max(20.0, 15 + (job.get("duration") or 300) * 0.06))
+    fast = 70 * (1 - math.exp(-2.2 * elapsed / expected))
+    crawl = 19 * (1 - math.exp(-max(0.0, elapsed - expected) / (3 * expected)))
+    return min(99, int(10 + fast + crawl))
 
 
 def fill_drop(percent):
@@ -641,7 +666,11 @@ def steps_html(active, percent=0, last_log=""):
         cls = "done" if i < active else ("active" if i == active else "")
         mark = "✓" if i < active else icon
         items.append(f'<div class="step {cls}"><div class="step-icon">{mark}</div>{label}</div>')
-    note = "النسبة تقديرية حسب طول التسجيل. يمكنك تحديث الصفحة دون أن تضيع النتيجة."
+    note = (
+        "نوشك على الانتهاء... قد يتأخر قليلاً عند ازدحام الخدمة."
+        if percent >= 90
+        else "النسبة تقديرية حسب طول التسجيل. يمكنك تحديث الصفحة دون أن تضيع النتيجة."
+    )
     log = ""
     return (
         '<div class="status-card"><div class="st-main">'
