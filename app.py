@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import streamlit as st
@@ -21,8 +22,9 @@ MODELS = [m for i, m in enumerate([MODEL, FALLBACK_MODEL, FALLBACK_MODEL_2]) if 
 MAX_MB = 25
 MAX_MINUTES = 60
 MAX_RETRIES = 7
-TIMEOUT_MS = 120_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
-JOB_DEADLINE_S = 420     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
+TIMEOUT_MS = 100_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
+JOB_DEADLINE_S = 300
+HEDGE_S = 25            # إن لم يصل رد خلال هذه المدة نرسل لنموذج ثانٍ بالتوازي     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
 JOB_TTL_S = 2 * 3600     # مدة بقاء النتيجة في ذاكرة الخادم
 MAX_JOBS = 6
 INLINE_LIMIT_MB = 18     # أقل من هذا الحجم يُرسل مباشرة بلا خطوة رفع منفصلة (أسرع)
@@ -46,7 +48,7 @@ CONSTRAINTS:
 - Aim for segments of roughly 1 to 8 minutes, at most 20 segments.
 - Use only what is said in the audio. Never invent facts.
 - Times are integer seconds from the start of the audio. start < end.
-- Summary: at most 2 short Arabic sentences, plain Modern Standard Arabic.
+- Summary: one or two short Arabic sentences, plain Modern Standard Arabic.
 - If you are unsure, set "relevant" to true and lower "confidence".
 - Keep English technical terms in English letters (e.g. Machine Learning).
 - If the audio is noisy, still do your best and lower "confidence". Never refuse.
@@ -216,36 +218,62 @@ def process(client, audio_bytes, suffix, subject, duration=None,
         max_seconds = (duration if duration else MAX_MINUTES * 60) + 5
 
         low_thinking = hasattr(types, "ThinkingConfig")
+
+        def attempt(model):
+            think = low_thinking
+            while True:
+                try:
+                    response = client.models.generate_content(
+                        model=model,
+                        contents=[prompt, audio_part],
+                        config=make_config(think),
+                    )
+                    return validate(parse_json(response.text), max_seconds)
+                except Exception as error:
+                    if think and "thinking" in str(error).lower():
+                        think = False  # النموذج لا يدعم الإعداد: أعد المحاولة بدونه
+                        continue
+                    raise
+
         last_error = ""
-        attempts = 0
-        idx = 0
         started = time.time()
-        log(f"بدأ التحليل بالنموذج {MODELS[0]}")
-        while True:
-            model = MODELS[idx % len(MODELS)]
-            try:
-                response = client.models.generate_content(
-                    model=model,
-                    contents=[prompt, audio_part],
-                    config=make_config(low_thinking),
-                )
-                segments, questions = validate(parse_json(response.text), max_seconds)
-                stage("complete")
-                return {"status": "ok", "segments": segments, "questions": questions}
-            except Exception as error:
-                last_error = str(error)
-                log(f"{model}: {last_error[:160]}")
-                if low_thinking and "thinking" in last_error.lower():
-                    low_thinking = False
-                    continue
-                attempts += 1
-                if attempts > MAX_RETRIES or time.time() - started > JOB_DEADLINE_S:
+        launched = 0
+        pending = {}
+        pool = ThreadPoolExecutor(max_workers=len(MODELS))
+
+        def launch():
+            nonlocal launched
+            model = MODELS[launched % len(MODELS)]
+            launched += 1
+            pending[pool.submit(attempt, model)] = model
+            log(f"إرسال الطلب إلى {model}")
+
+        launch()
+        try:
+            while True:
+                finished, _ = wait(list(pending), timeout=HEDGE_S, return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    model = pending.pop(fut)
+                    try:
+                        segments, questions = fut.result()
+                        stage("complete")
+                        return {"status": "ok", "segments": segments, "questions": questions}
+                    except Exception as error:
+                        last_error = str(error)
+                        log(f"{model}: {last_error[:160]}")
+                if time.time() - started > JOB_DEADLINE_S:
                     break
-                # كل فشل ينقل المحاولة التالية إلى النموذج التالي (الضغط يكون غالباً على نموذج واحد)
-                idx += 1
-                log(f"المحاولة {attempts + 1} بالنموذج {MODELS[idx % len(MODELS)]}")
-                if is_temporary_api_error(error):
-                    time.sleep(min(2 * attempts, 8))
+                can_launch = launched <= MAX_RETRIES and len(pending) < len(MODELS)
+                if not finished and can_launch:
+                    launch()  # الرد تأخر: جرّب نموذجاً ثانياً بالتوازي وخذ الأسرع
+                elif finished and not pending:
+                    if launched > MAX_RETRIES:
+                        break
+                    if is_temporary_api_error(last_error):
+                        time.sleep(1.5)
+                    launch()
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
         return {
             "status": "error",
@@ -325,30 +353,27 @@ def drop_svg(width, style=""):
     )
 
 
-def build_logo():
-    heights = [10, 22, 34, 46, 54, 46, 34, 22, 10]
-    bars = "".join(
-        f'<rect x="{42 + 7 * i}" y="{84 - h / 2:g}" width="4" height="{h}" rx="2" fill="#3f5e9b"/>'
-        for i, h in enumerate(heights)
-    )
+LETTERS = {
+    "N": [[(0, 7)], [(0, 2.3)], [(2.4, 4.6)], [(4.7, 7)], [(0, 7)]],
+    "A": [[(4.5, 7)], [(2, 4.3), (4.8, 5.6)], [(0, 1.9), (4.8, 5.6)], [(2, 4.3), (4.8, 5.6)], [(4.5, 7)]],
+    "I": [[(0, 1.3), (5.7, 7)], [(0, 7)], [(0, 1.3), (5.7, 7)]],
+}
+
+
+def letter_svg(ch):
+    """حرف مرسوم بأعمدة صوتية (مثل موجة تسجيل)."""
+    cols = LETTERS[ch]
+    bars = ""
+    for i, segs in enumerate(cols):
+        for r1, r2 in segs:
+            bars += (
+                f'<rect class="eq" style="animation-delay:{i * 0.15:.2f}s" x="{i * 12 + 1}" '
+                f'y="{r1 * 10}" width="10" height="{(r2 - r1) * 10:g}" rx="5" fill="url(#lb)"/>'
+            )
     return (
-        '<svg class="logo-mark" viewBox="0 0 140 150" width="104" height="111" '
-        'xmlns="http://www.w3.org/2000/svg"><defs>'
-        '<linearGradient id="bk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eef4ff"/>'
-        '<stop offset="1" stop-color="#a9c3ee"/></linearGradient>'
-        '<radialGradient id="lg" cx=".35" cy=".3" r=".85"><stop offset="0" stop-color="#ffffff"/>'
-        '<stop offset=".4" stop-color="#d6e7fc"/><stop offset=".8" stop-color="#94b9e9"/>'
-        '<stop offset="1" stop-color="#7aa3dc"/></radialGradient></defs>'
-        '<path d="M8 104C32 96 54 100 70 112C86 100 108 96 132 104L132 126C108 118 86 122 70 134'
-        'C54 122 32 118 8 126Z" fill="url(#bk)" stroke="#7ea0d8" stroke-width="2" stroke-linejoin="round"/>'
-        '<path d="M70 112V134" stroke="#7ea0d8" stroke-width="2"/>'
-        '<path d="M18 110C36 106 50 109 62 117M18 118C36 114 50 117 62 125M122 110C104 106 90 109 78 117'
-        'M122 118C104 114 90 117 78 125" fill="none" stroke="#ffffff" stroke-opacity=".85" '
-        'stroke-width="1.6" stroke-linecap="round"/>'
-        '<path d="M70 6C70 6 28 54 28 84a42 42 0 0 0 84 0C112 54 70 6 70 6Z" fill="url(#lg)" '
-        'stroke="#6f93cf" stroke-width="2.2"/>'
-        '<ellipse cx="45" cy="66" rx="5" ry="13" fill="#ffffff" fill-opacity=".7" transform="rotate(14 45 66)"/>'
-        f'{bars}</svg>'
+        f'<svg class="lt" viewBox="0 0 {len(cols) * 12 + 1} 70" xmlns="http://www.w3.org/2000/svg">'
+        '<defs><linearGradient id="lb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4f73b8"/>'
+        f'<stop offset="1" stop-color="#2f4a82"/></linearGradient></defs>{bars}</svg>'
     )
 
 
@@ -411,7 +436,9 @@ html, body, [class*="css"], .stApp { font-family: 'IBM Plex Sans Arabic', sans-s
 }
 [data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid="stSidebarCollapsedControl"],
 [data-testid="stToolbar"], [data-testid="stHeader"], [data-testid="stDecoration"], .stAppToolbar,
-#MainMenu, footer, .stDeployButton { display: none !important; }
+#MainMenu, footer, .stDeployButton, .stAppDeployButton, [data-testid="stStatusWidget"],
+[data-testid="manage-app-button"], [class*="viewerBadge"], [class*="_profileContainer"],
+a[href*="streamlit.io"], button[title="View fullscreen"] { display: none !important; }
 .block-container { max-width: 900px; padding: 1rem 1rem 3rem; }
 .stMarkdown p, .stMarkdown li { unicode-bidi: plaintext; }
 
@@ -419,14 +446,30 @@ html, body, [class*="css"], .stApp { font-family: 'IBM Plex Sans Arabic', sans-s
 .deco svg { position: absolute; filter: drop-shadow(0 8px 10px rgba(80,115,180,.28)); }
 
 .brand { text-align: center; margin-bottom: .1rem; }
-.brand svg.logo-mark { filter: drop-shadow(0 10px 16px rgba(80,115,180,.3)); }
+
 .wordmark {
   direction: ltr; display: inline-flex; align-items: center; justify-content: center;
   font-family: 'Montserrat', 'IBM Plex Sans Arabic', sans-serif; font-weight: 800;
-  font-size: clamp(2.5rem, 11vw, 3.6rem); line-height: 1; letter-spacing: .1em; color: #2f4a82;
+  font-size: clamp(3.6rem, 19vw, 6rem); line-height: 1; letter-spacing: .1em; color: #2f4a82;
   margin-top: .2rem;
 }
-.wordmark .q-drop { height: .98em; width: .86em; margin: 0 .06em 0 .02em; transform: translateY(.06em); }
+.wordmark { gap: .16em; filter: drop-shadow(0 8px 12px rgba(63,94,155,.25)); margin-top: 1rem; }
+.wordmark .lt { height: .92em; width: auto; }
+.wordmark .q-drop { height: 1.02em; width: .9em; transform: translateY(.06em); }
+.eq { transform-box: fill-box; transform-origin: center; animation: nq-eq 2.4s ease-in-out infinite; }
+@keyframes nq-eq { 50% { transform: scaleY(.86); } }
+.deco svg { animation: nq-float 8s ease-in-out infinite; }
+.deco svg:nth-child(even) { animation-duration: 10s; animation-delay: -3s; }
+@keyframes nq-float { 50% { transform: translateY(-16px); } }
+.hero h1 { background: linear-gradient(90deg, #2f4a82, #5b7fcf 55%, #7b6fd6); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.feats { display: grid; grid-template-columns: repeat(3, 1fr); gap: .7rem; margin: 1.3rem 0 .2rem; }
+.feat { padding: .9rem .5rem; border-radius: 20px; background: rgba(255,255,255,.55); border: 1px solid rgba(255,255,255,.95);
+  box-shadow: 0 10px 26px rgba(80,105,165,.1); backdrop-filter: blur(14px); transition: transform .25s; }
+.feat:hover { transform: translateY(-4px); }
+.feat i { font-style: normal; font-size: 1.5rem; display: block; }
+.feat b { display: block; color: #2f4a82; font-size: .95rem; margin-top: .2rem; }
+.feat small { color: #7183a6; font-size: .75rem; display: block; margin-top: .15rem; line-height: 1.4; }
+.stButton > button[kind="primary"]::after { content: ""; }
 .orn { display: flex; align-items: center; justify-content: center; gap: .8rem; max-width: 460px; margin: .7rem auto .2rem; }
 .orn .ln, .sub::before, .sub::after {
   flex: 1; height: 1px; min-width: 22px; content: "";
@@ -536,11 +579,16 @@ div[data-testid="stTextInput"] input {
 """
 
 HEADER = (
-    f'{build_deco()}<div class="brand">{build_logo()}'
-    f'<div><div class="wordmark"><span>N</span><span>A</span>{Q_DROP}<span>I</span></div></div></div>'
+    f'{build_deco()}<div class="brand"><div class="wordmark">'
+    f'{letter_svg("N")}{letter_svg("A")}{Q_DROP}{letter_svg("I")}</div></div>'
     f'<div class="hero"><div class="orn"><span class="ln"></span>{drop_svg(22)}<span class="ln"></span></div>'
     '<h1>مساعدك الذكي لتفريغ المحاضرات وتلخيصها</h1>'
-    '<div class="sub"><span>حوّل تسجيلك الصوتي إلى ملخص منظم ومفهوم بسهولة</span></div></div>'
+    '<div class="sub"><span>حوّل تسجيلك الصوتي إلى ملخص منظم ومفهوم بسهولة</span></div>'
+    '<div class="feats">'
+    '<div class="feat"><i>💧</i><b>تنقية الكلام</b><small>نفصل الشرح عن الحديث الجانبي</small></div>'
+    '<div class="feat"><i>📝</i><b>ملخصات عربية</b><small>جملتان واضحتان لكل مقطع</small></div>'
+    '<div class="feat"><i>⏱</i><b>استماع فوري</b><small>اقفز إلى لحظة الشرح مباشرة</small></div>'
+    '</div></div>'
 )
 
 UPLOAD_HEAD = (
@@ -553,10 +601,7 @@ UPLOAD_FOOT = (
     f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجابايت و{MAX_MINUTES} دقيقة<br>'
     f'<span style="direction:ltr;unicode-bidi:isolate">{FORMATS_TEXT}</span></div>'
 )
-FOOTER = (
-    f'<div class="foot">{drop_svg(20)}{RIPPLE}'
-    '<div class="small-note">NAQI · من التسجيل الطويل إلى ما يهمّك فقط</div></div>'
-)
+FOOTER = ""
 
 
 def job_percent(job):
@@ -588,14 +633,14 @@ def fill_drop(percent):
 
 
 def steps_html(active, percent=0, last_log=""):
-    labels = [("🎧", "تجهيز التسجيل"), ("✨", "تحليل وتلخيص بواسطة Gemini"), ("📝", "عرض النتائج")]
+    labels = [("🎧", "تجهيز التسجيل"), ("✨", "تحليل وتلخيص"), ("📝", "عرض النتائج")]
     items = []
     for i, (icon, label) in enumerate(labels):
         cls = "done" if i < active else ("active" if i == active else "")
         mark = "✓" if i < active else icon
         items.append(f'<div class="step {cls}"><div class="step-icon">{mark}</div>{label}</div>')
     note = "النسبة تقديرية حسب طول التسجيل. يمكنك تحديث الصفحة دون أن تضيع النتيجة."
-    log = f'<div class="status-log">{html.escape(last_log)}</div>' if last_log else ""
+    log = ""
     return (
         '<div class="status-card"><div class="st-main">'
         '<div class="status-title"><span class="spinner"></span>جاري معالجة المحاضرة...</div>'
@@ -812,4 +857,3 @@ if job:
     else:
         show_results(job["id"])
 
-st.markdown(FOOTER, unsafe_allow_html=True)
