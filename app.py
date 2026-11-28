@@ -356,6 +356,7 @@ def drop_svg(width, style=""):
 LETTERS = {
     "N": [[(0, 7)], [(0, 2.3)], [(2.4, 4.6)], [(4.7, 7)], [(0, 7)]],
     "A": [[(4.5, 7)], [(2, 4.3), (4.8, 5.6)], [(0, 1.9), (4.8, 5.6)], [(2, 4.3), (4.8, 5.6)], [(4.5, 7)]],
+    "Q": [[(1.8, 5.2)], [(0, 1.7), (5.3, 7)], [(0, 1.7), (5.3, 7)], [(0, 1.7), (5.3, 7)], [(1.8, 5.2)], [(6, 7.4)]],
     "I": [[(0, 1.3), (5.7, 7)], [(0, 7)], [(0, 1.3), (5.7, 7)]],
 }
 
@@ -371,7 +372,7 @@ def letter_svg(ch):
                 f'y="{r1 * 10}" width="10" height="{(r2 - r1) * 10:g}" rx="5" fill="url(#lb)"/>'
             )
     return (
-        f'<svg class="lt" viewBox="0 0 {len(cols) * 12 + 1} 70" xmlns="http://www.w3.org/2000/svg">'
+        f'<svg class="lt" viewBox="0 0 {len(cols) * 12 + 1} 74" xmlns="http://www.w3.org/2000/svg">'
         '<defs><linearGradient id="lb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4f73b8"/>'
         f'<stop offset="1" stop-color="#2f4a82"/></linearGradient></defs>{bars}</svg>'
     )
@@ -413,7 +414,7 @@ def build_deco():
     spots = [(6, "left:12%", 36), (9, "right:8%", 30), (21, "right:3%", 26), (34, "left:3%", 44),
              (52, "right:3%", 34), (66, "left:5%", 28), (82, "right:9%", 40)]
     items = "".join(drop_svg(w, f"top:{t}%;{side}") for t, side, w in spots)
-    return f'<div class="deco">{items}</div>'
+    return ""
 
 
 CSS = """
@@ -422,17 +423,23 @@ CSS = """
 html, body, [class*="css"], .stApp { font-family: 'IBM Plex Sans Arabic', sans-serif; }
 .stApp {
   direction: rtl; text-align: right; color: #243b68; isolation: isolate;
-  background:
-    radial-gradient(ellipse at 8% 6%, rgba(196,212,255,.75), transparent 38%),
-    radial-gradient(ellipse at 94% 32%, rgba(214,200,245,.55), transparent 36%),
-    radial-gradient(ellipse at 86% 94%, rgba(190,225,243,.65), transparent 40%),
-    linear-gradient(135deg, #f8f7ff 0%, #ecefff 52%, #e5f0fb 100%);
+  background: linear-gradient(160deg, #f3f8ff 0%, #f6f1ff 48%, #eefaf8 100%);
 }
-.block-container { animation: nq-in .7s ease both; }
-@keyframes nq-in { from { opacity: 0; transform: translateY(14px); } }
 .stApp::before {
-  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
-  background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1000' preserveAspectRatio='xMidYMid slice'><defs><linearGradient id='a' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%23d9d3fa' stop-opacity='.85'/><stop offset='1' stop-color='%23c3dbf8' stop-opacity='.55'/></linearGradient><linearGradient id='b' x1='1' y1='0' x2='0' y2='1'><stop offset='0' stop-color='%23c8d8fb' stop-opacity='.7'/><stop offset='1' stop-color='%23e9dcf9' stop-opacity='.5'/></linearGradient></defs><path d='M0 170C200 70 340 280 570 190S880 70 1000 150V0H0Z' fill='url(%23a)'/><path d='M1000 430C820 330 700 570 520 490S180 430 0 510V1000H1000Z' fill='url(%23b)' fill-opacity='.6'/><path d='M0 640C220 560 380 780 600 700S880 600 1000 660' fill='none' stroke='white' stroke-opacity='.85' stroke-width='3'/><path d='M0 720C240 650 400 830 620 770S890 680 1000 720' fill='none' stroke='white' stroke-opacity='.55' stroke-width='2'/><path d='M0 250C180 180 330 330 540 260S860 160 1000 230' fill='none' stroke='white' stroke-opacity='.6' stroke-width='2.5'/><path d='M0 340C200 280 340 430 560 360S860 260 1000 320' fill='none' stroke='white' stroke-opacity='.4' stroke-width='2'/></svg>") center / cover no-repeat;
+  content: ""; position: fixed; inset: -20%; z-index: -2; pointer-events: none; filter: blur(60px);
+  background:
+    radial-gradient(circle at 20% 25%, rgba(120,160,255,.45), transparent 32%),
+    radial-gradient(circle at 80% 18%, rgba(190,140,255,.38), transparent 30%),
+    radial-gradient(circle at 70% 80%, rgba(90,210,200,.34), transparent 34%),
+    radial-gradient(circle at 15% 85%, rgba(255,170,210,.28), transparent 30%);
+  animation: nq-aurora 22s ease-in-out infinite alternate;
+}
+@keyframes nq-aurora { to { transform: translate(4%, -3%) rotate(6deg) scale(1.08); } }
+.stApp::after {
+  content: ""; position: fixed; left: 0; right: 0; bottom: 0; height: 24vh; z-index: -1; pointer-events: none;
+  background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 980 200' preserveAspectRatio='none'><defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='%236f8fe0' stop-opacity='.55'/><stop offset='1' stop-color='%23a58be8' stop-opacity='.1'/></linearGradient></defs><g fill='url(%23g)'><rect x='2' y='160' width='7' height='40' rx='3.5'/><rect x='16' y='124' width='7' height='76' rx='3.5'/><rect x='30' y='75' width='7' height='125' rx='3.5'/><rect x='44' y='34' width='7' height='166' rx='3.5'/><rect x='58' y='31' width='7' height='169' rx='3.5'/><rect x='72' y='20' width='7' height='180' rx='3.5'/><rect x='86' y='11' width='7' height='189' rx='3.5'/><rect x='100' y='44' width='7' height='156' rx='3.5'/><rect x='114' y='67' width='7' height='133' rx='3.5'/><rect x='128' y='101' width='7' height='99' rx='3.5'/><rect x='142' y='163' width='7' height='37' rx='3.5'/><rect x='156' y='115' width='7' height='85' rx='3.5'/><rect x='170' y='84' width='7' height='116' rx='3.5'/><rect x='184' y='56' width='7' height='144' rx='3.5'/><rect x='198' y='35' width='7' height='165' rx='3.5'/><rect x='212' y='16' width='7' height='184' rx='3.5'/><rect x='226' y='23' width='7' height='177' rx='3.5'/><rect x='240' y='53' width='7' height='147' rx='3.5'/><rect x='254' y='78' width='7' height='122' rx='3.5'/><rect x='268' y='119' width='7' height='81' rx='3.5'/><rect x='282' y='143' width='7' height='57' rx='3.5'/><rect x='296' y='130' width='7' height='70' rx='3.5'/><rect x='310' y='109' width='7' height='91' rx='3.5'/><rect x='324' y='68' width='7' height='132' rx='3.5'/><rect x='338' y='68' width='7' height='132' rx='3.5'/><rect x='352' y='60' width='7' height='140' rx='3.5'/><rect x='366' y='54' width='7' height='146' rx='3.5'/><rect x='380' y='69' width='7' height='131' rx='3.5'/><rect x='394' y='92' width='7' height='108' rx='3.5'/><rect x='408' y='134' width='7' height='66' rx='3.5'/><rect x='422' y='143' width='7' height='57' rx='3.5'/><rect x='436' y='138' width='7' height='62' rx='3.5'/><rect x='450' y='119' width='7' height='81' rx='3.5'/><rect x='464' y='106' width='7' height='94' rx='3.5'/><rect x='478' y='80' width='7' height='120' rx='3.5'/><rect x='492' y='73' width='7' height='127' rx='3.5'/><rect x='506' y='52' width='7' height='148' rx='3.5'/><rect x='520' y='71' width='7' height='129' rx='3.5'/><rect x='534' y='82' width='7' height='118' rx='3.5'/><rect x='548' y='104' width='7' height='96' rx='3.5'/><rect x='562' y='146' width='7' height='54' rx='3.5'/><rect x='576' y='136' width='7' height='64' rx='3.5'/><rect x='590' y='111' width='7' height='89' rx='3.5'/><rect x='604' y='61' width='7' height='139' rx='3.5'/><rect x='618' y='42' width='7' height='158' rx='3.5'/><rect x='632' y='17' width='7' height='183' rx='3.5'/><rect x='646' y='9' width='7' height='191' rx='3.5'/><rect x='660' y='35' width='7' height='165' rx='3.5'/><rect x='674' y='60' width='7' height='140' rx='3.5'/><rect x='688' y='80' width='7' height='120' rx='3.5'/><rect x='702' y='122' width='7' height='78' rx='3.5'/><rect x='716' y='135' width='7' height='65' rx='3.5'/><rect x='730' y='105' width='7' height='95' rx='3.5'/><rect x='744' y='60' width='7' height='140' rx='3.5'/><rect x='758' y='39' width='7' height='161' rx='3.5'/><rect x='772' y='8' width='7' height='192' rx='3.5'/><rect x='786' y='1' width='7' height='199' rx='3.5'/><rect x='800' y='32' width='7' height='168' rx='3.5'/><rect x='814' y='41' width='7' height='159' rx='3.5'/><rect x='828' y='93' width='7' height='107' rx='3.5'/><rect x='842' y='117' width='7' height='83' rx='3.5'/><rect x='856' y='156' width='7' height='44' rx='3.5'/><rect x='870' y='106' width='7' height='94' rx='3.5'/><rect x='884' y='66' width='7' height='134' rx='3.5'/><rect x='898' y='46' width='7' height='154' rx='3.5'/><rect x='912' y='37' width='7' height='163' rx='3.5'/><rect x='926' y='25' width='7' height='175' rx='3.5'/><rect x='940' y='51' width='7' height='149' rx='3.5'/><rect x='954' y='68' width='7' height='132' rx='3.5'/><rect x='968' y='92' width='7' height='108' rx='3.5'/></g></svg>") center bottom / 100% 100% no-repeat;
+  opacity: .8; -webkit-mask-image: linear-gradient(to top, #000 30%, transparent);
+  mask-image: linear-gradient(to top, #000 30%, transparent);
 }
 [data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid="stSidebarCollapsedControl"],
 [data-testid="stToolbar"], [data-testid="stHeader"], [data-testid="stDecoration"], .stAppToolbar,
@@ -580,15 +587,10 @@ div[data-testid="stTextInput"] input {
 
 HEADER = (
     f'{build_deco()}<div class="brand"><div class="wordmark">'
-    f'{letter_svg("N")}{letter_svg("A")}{Q_DROP}{letter_svg("I")}</div></div>'
+    f'{letter_svg("N")}{letter_svg("A")}{letter_svg("Q")}{letter_svg("I")}</div></div>'
     f'<div class="hero"><div class="orn"><span class="ln"></span>{drop_svg(22)}<span class="ln"></span></div>'
     '<h1>مساعدك الذكي لتفريغ المحاضرات وتلخيصها</h1>'
-    '<div class="sub"><span>حوّل تسجيلك الصوتي إلى ملخص منظم ومفهوم بسهولة</span></div>'
-    '<div class="feats">'
-    '<div class="feat"><i>💧</i><b>تنقية الكلام</b><small>نفصل الشرح عن الحديث الجانبي</small></div>'
-    '<div class="feat"><i>📝</i><b>ملخصات عربية</b><small>جملتان واضحتان لكل مقطع</small></div>'
-    '<div class="feat"><i>⏱</i><b>استماع فوري</b><small>اقفز إلى لحظة الشرح مباشرة</small></div>'
-    '</div></div>'
+    '</div>'
 )
 
 UPLOAD_HEAD = (
