@@ -517,8 +517,8 @@ a[href*="streamlit.io"], button[title="View fullscreen"] { display: none !import
 .st-key-upload_card:hover { box-shadow: 0 0 34px rgba(79,216,255,.65), inset 0 0 36px rgba(79,216,255,.16); }
 .up-head { text-align: center; }
 .up-head svg { filter: drop-shadow(0 0 14px rgba(90,170,255,.6)); }
-.up-head h2 { color: #fff; font-size: 1.55rem; font-weight: 800; margin: .5rem 0 .1rem; padding: 0; }
-.up-head p { color: #cfe0ff; opacity: .85; margin: .2rem 0 .9rem; font-size: 1.05rem; }
+.up-head h2 { color: #fff; font-size: 1.7rem; font-weight: 800; margin: .5rem 0 .25rem; padding: 0; line-height: 1.4; }
+.up-head p { color: #aebfe6; font-weight: 400; opacity: .8; margin: 0 0 .9rem; font-size: .88rem; }
 .pill { display: inline-flex; align-items: center; gap: .5rem; padding: .4rem 1.1rem; margin: .2rem .3rem .8rem;
   border-radius: 99px; color: #fff; font-weight: 700; font-size: .95rem; direction: ltr;
   background: linear-gradient(135deg, rgba(70,100,185,.5), rgba(60,45,130,.55));
@@ -550,7 +550,8 @@ div[data-testid="stTextInput"] label p { color: #cfe0ff; }
 .p-drop svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .p-drop b { position: absolute; left: 0; right: 0; top: 54%; text-align: center; color: #fff; font-size: 1.15rem; font-weight: 800; text-shadow: 0 1px 6px rgba(0,20,60,.8); }
 .p-main { flex: 1; min-width: 0; }
-.p-title { direction: rtl; text-align: right; color: #cfe0ff; font-size: 1.05rem; margin-bottom: .5rem; }
+.p-title { direction: rtl; display: flex; justify-content: space-between; align-items: baseline; color: #cfe0ff; font-size: 1.05rem; margin-bottom: .5rem; }
+.p-title b { color: #fff; font-size: 1.5rem; font-weight: 800; direction: ltr; text-shadow: 0 0 12px rgba(79,216,255,.5); }
 .pbar { height: 32px; border-radius: 99px; padding: 4px; border: 1.5px solid transparent;
   background: linear-gradient(#071240, #071240) padding-box, linear-gradient(90deg, #4fb8ff, #a56bff) border-box; }
 .pfill { height: 100%; border-radius: 99px; position: relative; overflow: hidden; transition: width 1.4s ease;
@@ -558,7 +559,7 @@ div[data-testid="stTextInput"] label p { color: #cfe0ff; }
 .pfill::after { content: ""; position: absolute; inset: 0; background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 20' preserveAspectRatio='none'><path d='M0 10Q15 0 30 10T60 10' fill='none' stroke='white' stroke-opacity='.55' stroke-width='3'/></svg>") repeat-x center / 60px 100%;
   animation: nq-wave 1.6s linear infinite; }
 @keyframes nq-wave { to { background-position: -60px center; } }
-.p-sub { direction: ltr; display: flex; justify-content: space-between; color: #8fb8ff; font-size: .8rem; margin-top: .35rem; }
+.p-sub { direction: rtl; display: flex; justify-content: flex-start; color: #8fb8ff; font-size: .8rem; margin-top: .35rem; }
 .tl { display: flex; direction: ltr; align-items: flex-start; margin-top: 1.4rem; }
 .tstep { flex: none; width: 112px; text-align: center; color: #dbe7ff; font-size: .82rem; line-height: 1.5; }
 .tcirc { width: 62px; height: 62px; border-radius: 50%; margin: 0 auto .5rem; display: flex; align-items: center; justify-content: center;
@@ -572,6 +573,10 @@ div[data-testid="stTextInput"] label p { color: #cfe0ff; }
 .cn { flex: 1; height: 2px; margin-top: 31px; background: linear-gradient(90deg, #4fd8ff, #8a6bff); box-shadow: 0 0 10px rgba(110,170,255,.7); }
 .status-note { color: #8fa4d4; font-size: .8rem; text-align: center; margin-top: .8rem; }
 
+.st-key-show_side { border: 1.5px solid #4fd8ff; border-radius: 14px; padding: .55rem .9rem; margin: .5rem 0 .8rem;
+  background: rgba(79,216,255,.1); box-shadow: 0 0 14px rgba(79,216,255,.25); }
+.st-key-show_side label p, .st-key-show_side p { color: #fff !important; font-weight: 700; font-size: 1rem; }
+.st-key-show_side [data-baseweb="checkbox"] > div:first-child { border: 1.5px solid #7fe3ff; }
 .section-title { color: #fff; font-size: 1.35rem; font-weight: 800; margin: 1.4rem 0 .6rem; text-shadow: 0 0 14px rgba(79,216,255,.25); }
 .res-file { color: #9db5e6; font-size: .85rem; margin-bottom: .4rem; unicode-bidi: plaintext; }
 .stats { display: flex; gap: .7rem; margin: .4rem 0 1rem; }
@@ -628,8 +633,8 @@ HEADER = (
 )
 
 UPLOAD_HEAD = (
-    f'<div class="up-head">{CLOUD_ICON}<h2>ارفع تسجيلك الصوتي هنا أو</h2>'
-    '<p>اسحب الملف وأفلته في هذه المنطقة</p>'
+    f'<div class="up-head">{CLOUD_ICON}<h2>ارفع تسجيلك الصوتي هنا</h2>'
+    '<p>أو اسحب الملف وأفلته في هذه المنطقة</p>'
     f'<span class="pill">M4A {NOTE_ICON}</span><span class="pill">WAV {BARS_ICON}</span>'
     f'<span class="pill">MP3 {NOTE_ICON}</span></div>'
 )
@@ -682,10 +687,9 @@ def steps_html(active, percent=0, last_log=""):
     )
     return (
         '<div class="prog"><div class="prog-row">'
-        f'<div class="p-drop">{fill_drop(percent)}<b>{percent}%</b></div>'
-        '<div class="p-main"><div class="p-title">جاري تحليل المحاضرة...</div>'
+        f'<div class="p-main"><div class="p-title"><span>جاري تحليل المحاضرة...</span><b>{percent}%</b></div>'
         f'<div class="pbar"><div class="pfill" style="width:{max(percent, 4)}%"></div></div>'
-        f'<div class="p-sub"><span>{percent}%</span><span>{100 - percent}% متبقٍ</span></div></div></div>'
+        f'<div class="p-sub"><span>{100 - percent}% متبقٍ</span></div></div></div>'
         '<div class="tl">'
         f'<div class="tstep {cls0}"><div class="tcirc">{c0}</div>تم تجهيز الملف</div><div class="cn"></div>'
         f'<div class="tstep {cls1}"><div class="wv-box">{WAVE_ICON}</div>جاري التحليل والتلخيص</div><div class="cn"></div>'
