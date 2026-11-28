@@ -1,4 +1,5 @@
 """NAQI: تحويل تسجيل المحاضرة إلى مقاطع منظّمة وملخّصة."""
+import base64
 import html
 import json
 import math
@@ -341,25 +342,7 @@ def start_job(jobs, client, audio_bytes, name, suffix, subject, duration):
     return job_id
 
 
-# ---------------- عناصر التصميم (SVG) ----------------
-def drop_svg(width, style=""):
-    """قطرة ماء لامعة. تكرر المعرّف dg عمداً؛ التعريف واحد في كل المواضع."""
-    height = int(width * 1.33)
-    return (
-        f'<svg viewBox="0 0 60 80" width="{width}" height="{height}" style="{style}" '
-        'xmlns="http://www.w3.org/2000/svg"><defs>'
-        '<radialGradient id="dg" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#ffffff"/>'
-        '<stop offset=".35" stop-color="#d3e5fc"/><stop offset=".75" stop-color="#93b8e8"/>'
-        '<stop offset="1" stop-color="#6e97d6"/></radialGradient></defs>'
-        '<path d="M30 4C30 4 6 34 6 52a24 24 0 0 0 48 0C54 34 30 4 30 4Z" fill="url(#dg)" '
-        'stroke="#ffffff" stroke-opacity=".8" stroke-width="1.5"/>'
-        '<ellipse cx="21" cy="47" rx="4.5" ry="10" fill="#ffffff" fill-opacity=".85" '
-        'transform="rotate(16 21 47)"/>'
-        '<path d="M35 72a19 19 0 0 0 15-15" fill="none" stroke="#ffffff" stroke-opacity=".65" '
-        'stroke-width="2.4" stroke-linecap="round"/></svg>'
-    )
-
-
+# ---------------- عناصر التصميم (واجهة داكنة نيون) ----------------
 LETTERS = {
     "N": [[(0, 7)], [(0, 2.3)], [(2.4, 4.6)], [(4.7, 7)], [(0, 7)]],
     "A": [[(4.5, 7)], [(2, 4.3), (4.8, 5.6)], [(0, 1.9), (4.8, 5.6)], [(2, 4.3), (4.8, 5.6)], [(4.5, 7)]],
@@ -399,228 +382,243 @@ def wave_svg(side, n=14):
             f'xmlns="http://www.w3.org/2000/svg">{bars}</svg>')
 
 
-# حرف Q على شكل قطرة ماء بذيل صغير
-Q_DROP = (
-    '<svg class="q-drop" viewBox="0 0 64 74" xmlns="http://www.w3.org/2000/svg">'
-    '<defs><linearGradient id="qg" x1="0" y1="0" x2="0" y2="1">'
-    '<stop offset="0" stop-color="#eef5ff"/><stop offset="1" stop-color="#6f9bd6"/></linearGradient></defs>'
-    '<path d="M32 3C32 3 9 30 9 46a23 23 0 0 0 46 0C55 30 32 3 32 3Z" '
-    'fill="url(#qg)" stroke="#2f4a82" stroke-width="5" stroke-linejoin="round"/>'
-    '<path d="M41 57L57 71" stroke="#2f4a82" stroke-width="7" stroke-linecap="round"/>'
-    '<ellipse cx="24" cy="40" rx="5" ry="9" fill="#ffffff" fill-opacity=".75" transform="rotate(20 24 40)"/></svg>'
-)
-
-# سحابة الرفع مع شرارات صغيرة كما في التصميم المرجعي
-CLOUD_ICON = (
-    '<svg viewBox="0 0 84 48" width="96" height="55" fill="none" stroke="#4a63a0" '
-    'stroke-width="3" stroke-linecap="round" stroke-linejoin="round">'
-    '<path d="M8 12l5 4M4 22l6 1M18 4l2 6" stroke-width="2.4" stroke="#6f93cf"/>'
-    '<g transform="translate(18 0)"><path d="M20 38h-2a10 10 0 0 1-1.6-19.9A15 15 0 0 1 45.5 15 '
-    '11.5 11.5 0 0 1 46 38h-2"/><path d="M32 42V22M25 29l7-7 7 7"/></g></svg>'
-)
-WAVE_ICON = (
-    '<svg viewBox="0 0 20 14" width="16" height="12" fill="#425f99">'
-    '<rect x="1" y="4" width="2.5" height="6" rx="1"/><rect x="5.5" y="1" width="2.5" height="12" rx="1"/>'
-    '<rect x="10" y="3" width="2.5" height="8" rx="1"/><rect x="14.5" y="5" width="2.5" height="4" rx="1"/></svg>'
-)
-RIPPLE = (
-    '<svg viewBox="0 0 200 50" width="200" height="50" fill="none" stroke="#8fb0e3" stroke-width="2">'
-    '<ellipse cx="100" cy="30" rx="20" ry="6" stroke-opacity=".7"/>'
-    '<ellipse cx="100" cy="30" rx="44" ry="12" stroke-opacity=".45"/>'
-    '<ellipse cx="100" cy="30" rx="74" ry="18" stroke-opacity=".25"/></svg>'
-)
+def _bg_lines():
+    """خطوط موجية رفيعة تخرج من جانبي الصفحة كما في التصميم المرجعي."""
+    out = ""
+    for side in (0, 1):
+        for i in range(13):
+            y0 = 236 + i * 9
+            pts = []
+            for x in range(0, 421, 14):
+                xx = x if side == 0 else 580 + x
+                fade = (x / 420) if side == 0 else (1 - x / 420)
+                amp = (10 + 26 * abs(math.sin(i * 0.45 + 0.6))) * (0.25 + 0.75 * (1 - fade))
+                y = y0 + amp * math.sin(x / 52 + i * 0.32 + side * 1.7)
+                pts.append(f"{xx},{y:.1f}")
+            out += f"<polyline points='{' '.join(pts)}' fill='none' stroke='%235b7bff' stroke-width='1' stroke-opacity='.55'/>"
+    return f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 520' preserveAspectRatio='none'>{out}</svg>"
 
 
-def build_deco():
-    spots = [(6, "left:12%", 36), (9, "right:8%", 30), (21, "right:3%", 26), (34, "left:3%", 44),
-             (52, "right:3%", 34), (66, "left:5%", 28), (82, "right:9%", 40)]
-    items = "".join(drop_svg(w, f"top:{t}%;{side}") for t, side, w in spots)
-    return ""
+BG_LINES = _bg_lines()
+
+# سحابة الرفع: سحابة زجاجية + سهم متدرج + موجتان صوتيتان
+def _cloud_icon():
+    left = "".join(
+        f'<rect class="eq" style="animation-delay:{i * .1:.1f}s" x="{26 + i * 6}" y="{98 - h / 2:g}" width="3" height="{h}" rx="1.5" fill="#46d3ff"/>'
+        for i, h in enumerate([8, 18, 30, 20, 12, 7])
+    )
+    right = "".join(
+        f'<rect class="eq" style="animation-delay:{i * .1:.1f}s" x="{98 + i * 6}" y="{98 - h / 2:g}" width="3" height="{h}" rx="1.5" fill="#5dffb4"/>'
+        for i, h in enumerate([7, 12, 20, 30, 18, 8])
+    )
+    return (
+        '<svg viewBox="0 0 160 124" width="150" height="116" xmlns="http://www.w3.org/2000/svg"><defs>'
+        '<linearGradient id="cf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fa8ff" stop-opacity=".55"/>'
+        '<stop offset="1" stop-color="#3b3fb0" stop-opacity=".35"/></linearGradient>'
+        '<linearGradient id="ar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3fd0ff"/>'
+        '<stop offset="1" stop-color="#5dffb4"/></linearGradient></defs>'
+        '<path d="M42 82C20 82 12 62 24 50C26 36 42 30 52 38C56 18 82 10 98 24C108 12 130 18 132 40C150 44 152 74 130 82Z" '
+        'fill="url(#cf)" stroke="#6fd6ff" stroke-width="2.4" stroke-linejoin="round"/>'
+        '<path d="M34 50C40 40 50 38 56 42" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="2" stroke-linecap="round"/>'
+        f'<path d="M80 30L60 56H74V100H86V56H100Z" fill="url(#ar)"/>{left}{right}</svg>'
+    )
+
+
+CLOUD_ICON = _cloud_icon()
+
+NOTE_ICON = (
+    '<svg viewBox="0 0 24 24" width="20" height="20"><defs><linearGradient id="mg" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0" stop-color="#58d6ff"/><stop offset="1" stop-color="#b17cff"/></linearGradient></defs>'
+    '<path d="M9 18V5l11-2v13" fill="none" stroke="url(#mg)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
+    '<circle cx="6.5" cy="18" r="3" fill="url(#mg)"/><circle cx="17.5" cy="16" r="3" fill="url(#mg)"/></svg>'
+)
+BARS_ICON = (
+    '<svg viewBox="0 0 24 24" width="20" height="20"><rect x="3" y="12" width="4.5" height="9" rx="1.5" fill="#40e0c0"/>'
+    '<rect x="9.5" y="7" width="4.5" height="14" rx="1.5" fill="#46d3ff"/><rect x="16" y="2" width="4.5" height="19" rx="1.5" fill="#6fe58f"/></svg>'
+)
+CHECK_ICON = (
+    '<svg viewBox="0 0 48 48" width="34" height="34" fill="none" stroke="#7fe3ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">'
+    '<circle cx="24" cy="24" r="16"/><path d="M16 24.5l6 6 11-12"/></svg>'
+)
+DOC_ICON = (
+    '<svg viewBox="0 0 48 48" width="32" height="32" fill="none" stroke="#7fb4ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M14 6h14l8 8v28H14Z"/><path d="M28 6v8h8M20 24h12M20 31h12M20 38h8"/></svg>'
+)
+ARROW_ICON = (
+    '<svg viewBox="0 0 48 48" width="32" height="32" fill="none" stroke="#7fe3ff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M24 36V12M14 21l10-10 10 10"/></svg>'
+)
+
+
+def _wave_icon():
+    heights = [10, 20, 34, 24, 44, 30, 56, 30, 44, 24, 34, 20, 10]
+    bars = "".join(
+        f'<rect class="eq" style="animation-delay:{i * .08:.2f}s" x="{i * 8 + 1}" y="{30 - h / 2:g}" width="4" height="{h}" rx="2" '
+        f'fill="url(#wg)"/>' for i, h in enumerate(heights)
+    )
+    return (
+        '<svg viewBox="0 0 106 60" width="96" height="54" xmlns="http://www.w3.org/2000/svg"><defs>'
+        '<linearGradient id="wg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#46d3ff"/>'
+        f'<stop offset="1" stop-color="#b17cff"/></linearGradient></defs>{bars}</svg>'
+    )
+
+
+WAVE_ICON = _wave_icon()
 
 
 CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap');
-html, body, [class*="css"], .stApp { font-family: 'IBM Plex Sans Arabic', sans-serif; }
+@import url('https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap');
+html, body, [class*="css"], .stApp, button, input, textarea { font-family: 'Tajawal', 'IBM Plex Sans Arabic', sans-serif !important; }
 .stApp {
-  direction: rtl; text-align: right; color: #243b68; isolation: isolate;
-  background: linear-gradient(160deg, #f3f8ff 0%, #f6f1ff 48%, #eefaf8 100%);
+  direction: rtl; text-align: right; color: #e6efff; isolation: isolate;
+  background:
+    radial-gradient(ellipse 60% 45% at 0% 0%, #0c3f7e 0%, transparent 70%),
+    radial-gradient(ellipse 55% 50% at 100% 22%, #5b1fa3 0%, transparent 70%),
+    radial-gradient(ellipse 55% 45% at 0% 100%, #3d1a86 0%, transparent 70%),
+    radial-gradient(ellipse 50% 40% at 100% 100%, #123877 0%, transparent 70%),
+    #050b27;
 }
 .stApp::before {
-  content: ""; position: fixed; inset: -20%; z-index: -2; pointer-events: none; filter: blur(60px);
-  background:
-    radial-gradient(circle at 20% 25%, rgba(120,160,255,.45), transparent 32%),
-    radial-gradient(circle at 80% 18%, rgba(190,140,255,.38), transparent 30%),
-    radial-gradient(circle at 70% 80%, rgba(90,210,200,.34), transparent 34%),
-    radial-gradient(circle at 15% 85%, rgba(255,170,210,.28), transparent 30%);
-  animation: nq-aurora 22s ease-in-out infinite alternate;
-}
-@keyframes nq-aurora { to { transform: translate(4%, -3%) rotate(6deg) scale(1.08); } }
-.stApp::after {
-  content: ""; position: fixed; left: 0; right: 0; bottom: 0; height: 24vh; z-index: -1; pointer-events: none;
-  background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 980 200' preserveAspectRatio='none'><defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='%236f8fe0' stop-opacity='.55'/><stop offset='1' stop-color='%23a58be8' stop-opacity='.1'/></linearGradient></defs><g fill='url(%23g)'><rect x='2' y='160' width='7' height='40' rx='3.5'/><rect x='16' y='124' width='7' height='76' rx='3.5'/><rect x='30' y='75' width='7' height='125' rx='3.5'/><rect x='44' y='34' width='7' height='166' rx='3.5'/><rect x='58' y='31' width='7' height='169' rx='3.5'/><rect x='72' y='20' width='7' height='180' rx='3.5'/><rect x='86' y='11' width='7' height='189' rx='3.5'/><rect x='100' y='44' width='7' height='156' rx='3.5'/><rect x='114' y='67' width='7' height='133' rx='3.5'/><rect x='128' y='101' width='7' height='99' rx='3.5'/><rect x='142' y='163' width='7' height='37' rx='3.5'/><rect x='156' y='115' width='7' height='85' rx='3.5'/><rect x='170' y='84' width='7' height='116' rx='3.5'/><rect x='184' y='56' width='7' height='144' rx='3.5'/><rect x='198' y='35' width='7' height='165' rx='3.5'/><rect x='212' y='16' width='7' height='184' rx='3.5'/><rect x='226' y='23' width='7' height='177' rx='3.5'/><rect x='240' y='53' width='7' height='147' rx='3.5'/><rect x='254' y='78' width='7' height='122' rx='3.5'/><rect x='268' y='119' width='7' height='81' rx='3.5'/><rect x='282' y='143' width='7' height='57' rx='3.5'/><rect x='296' y='130' width='7' height='70' rx='3.5'/><rect x='310' y='109' width='7' height='91' rx='3.5'/><rect x='324' y='68' width='7' height='132' rx='3.5'/><rect x='338' y='68' width='7' height='132' rx='3.5'/><rect x='352' y='60' width='7' height='140' rx='3.5'/><rect x='366' y='54' width='7' height='146' rx='3.5'/><rect x='380' y='69' width='7' height='131' rx='3.5'/><rect x='394' y='92' width='7' height='108' rx='3.5'/><rect x='408' y='134' width='7' height='66' rx='3.5'/><rect x='422' y='143' width='7' height='57' rx='3.5'/><rect x='436' y='138' width='7' height='62' rx='3.5'/><rect x='450' y='119' width='7' height='81' rx='3.5'/><rect x='464' y='106' width='7' height='94' rx='3.5'/><rect x='478' y='80' width='7' height='120' rx='3.5'/><rect x='492' y='73' width='7' height='127' rx='3.5'/><rect x='506' y='52' width='7' height='148' rx='3.5'/><rect x='520' y='71' width='7' height='129' rx='3.5'/><rect x='534' y='82' width='7' height='118' rx='3.5'/><rect x='548' y='104' width='7' height='96' rx='3.5'/><rect x='562' y='146' width='7' height='54' rx='3.5'/><rect x='576' y='136' width='7' height='64' rx='3.5'/><rect x='590' y='111' width='7' height='89' rx='3.5'/><rect x='604' y='61' width='7' height='139' rx='3.5'/><rect x='618' y='42' width='7' height='158' rx='3.5'/><rect x='632' y='17' width='7' height='183' rx='3.5'/><rect x='646' y='9' width='7' height='191' rx='3.5'/><rect x='660' y='35' width='7' height='165' rx='3.5'/><rect x='674' y='60' width='7' height='140' rx='3.5'/><rect x='688' y='80' width='7' height='120' rx='3.5'/><rect x='702' y='122' width='7' height='78' rx='3.5'/><rect x='716' y='135' width='7' height='65' rx='3.5'/><rect x='730' y='105' width='7' height='95' rx='3.5'/><rect x='744' y='60' width='7' height='140' rx='3.5'/><rect x='758' y='39' width='7' height='161' rx='3.5'/><rect x='772' y='8' width='7' height='192' rx='3.5'/><rect x='786' y='1' width='7' height='199' rx='3.5'/><rect x='800' y='32' width='7' height='168' rx='3.5'/><rect x='814' y='41' width='7' height='159' rx='3.5'/><rect x='828' y='93' width='7' height='107' rx='3.5'/><rect x='842' y='117' width='7' height='83' rx='3.5'/><rect x='856' y='156' width='7' height='44' rx='3.5'/><rect x='870' y='106' width='7' height='94' rx='3.5'/><rect x='884' y='66' width='7' height='134' rx='3.5'/><rect x='898' y='46' width='7' height='154' rx='3.5'/><rect x='912' y='37' width='7' height='163' rx='3.5'/><rect x='926' y='25' width='7' height='175' rx='3.5'/><rect x='940' y='51' width='7' height='149' rx='3.5'/><rect x='954' y='68' width='7' height='132' rx='3.5'/><rect x='968' y='92' width='7' height='108' rx='3.5'/></g></svg>") center bottom / 100% 100% no-repeat;
-  opacity: .8; -webkit-mask-image: linear-gradient(to top, #000 30%, transparent);
-  mask-image: linear-gradient(to top, #000 30%, transparent);
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: url("data:image/svg+xml;utf8,@@LINES@@") center / 100% 100% no-repeat; opacity: .8;
+  -webkit-mask-image: linear-gradient(90deg, #000, transparent 38%, transparent 62%, #000);
+  mask-image: linear-gradient(90deg, #000, transparent 38%, transparent 62%, #000);
 }
 [data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid="stSidebarCollapsedControl"],
 [data-testid="stToolbar"], [data-testid="stHeader"], [data-testid="stDecoration"], .stAppToolbar,
 #MainMenu, footer, .stDeployButton, .stAppDeployButton, [data-testid="stStatusWidget"],
 [data-testid="manage-app-button"], [class*="viewerBadge"], [class*="_profileContainer"],
 a[href*="streamlit.io"], button[title="View fullscreen"] { display: none !important; }
-.block-container { max-width: 900px; padding: 1rem 1rem 3rem; }
+.block-container { max-width: 860px; padding: 1rem 1rem 3rem; animation: nq-in .7s ease both; }
+@keyframes nq-in { from { opacity: 0; transform: translateY(14px); } }
 .stMarkdown p, .stMarkdown li { unicode-bidi: plaintext; }
+.eq { transform-box: fill-box; transform-origin: center; animation: nq-eq 1.8s ease-in-out infinite; }
+@keyframes nq-eq { 50% { transform: scaleY(.7); } }
 
-.deco { position: fixed; inset: 0; pointer-events: none; z-index: -1; }
-.deco svg { position: absolute; filter: drop-shadow(0 8px 10px rgba(80,115,180,.28)); }
-
-.brand { text-align: center; margin-bottom: .1rem; }
-
-.wordmark {
-  direction: ltr; display: flex; width: 100%; align-items: center; justify-content: center;
-  font-family: 'Montserrat', 'IBM Plex Sans Arabic', sans-serif; font-weight: 800;
-  font-size: clamp(2.7rem, 13.5vw, 5.4rem); line-height: 1; letter-spacing: .1em; color: #2f4a82;
-  margin-top: .2rem;
-}
-.wordmark { gap: .16em; filter: drop-shadow(0 8px 12px rgba(63,94,155,.25)); margin-top: 1rem; }
+.brand { text-align: center; padding-top: .4rem; }
+.logo-img { display: block; width: min(100%, 600px); height: auto; margin: 0 auto;
+  filter: drop-shadow(0 0 18px rgba(120,180,255,.45)); }
+.wordmark { direction: ltr; display: flex; width: 100%; align-items: center; justify-content: center; gap: .16em;
+  font-size: clamp(2.7rem, 13.5vw, 5.4rem); filter: drop-shadow(0 0 14px rgba(120,180,255,.5)); }
 .wordmark .lt { height: .92em; width: auto; flex: none; }
 .wordmark .wv { flex: 1 1 0; min-width: 24px; max-width: 160px; height: .7em; }
-.brand { padding: 0 .4rem; }
-.wordmark .q-drop { height: 1.02em; width: .9em; transform: translateY(.06em); }
-.eq { transform-box: fill-box; transform-origin: center; animation: nq-eq 2.4s ease-in-out infinite; }
-@keyframes nq-eq { 50% { transform: scaleY(.86); } }
-.deco svg { animation: nq-float 8s ease-in-out infinite; }
-.deco svg:nth-child(even) { animation-duration: 10s; animation-delay: -3s; }
-@keyframes nq-float { 50% { transform: translateY(-16px); } }
-.hero h1 { background: linear-gradient(90deg, #2f4a82, #5b7fcf 55%, #7b6fd6); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.feats { display: grid; grid-template-columns: repeat(3, 1fr); gap: .7rem; margin: 1.3rem 0 .2rem; }
-.feat { padding: .9rem .5rem; border-radius: 20px; background: rgba(255,255,255,.55); border: 1px solid rgba(255,255,255,.95);
-  box-shadow: 0 10px 26px rgba(80,105,165,.1); backdrop-filter: blur(14px); transition: transform .25s; }
-.feat:hover { transform: translateY(-4px); }
-.feat i { font-style: normal; font-size: 1.5rem; display: block; }
-.feat b { display: block; color: #2f4a82; font-size: .95rem; margin-top: .2rem; }
-.feat small { color: #7183a6; font-size: .75rem; display: block; margin-top: .15rem; line-height: 1.4; }
-.stButton > button[kind="primary"]::after { content: ""; }
-.orn { display: flex; align-items: center; justify-content: center; gap: .8rem; max-width: 460px; margin: .7rem auto .2rem; }
-.orn .ln, .sub::before, .sub::after {
-  flex: 1; height: 1px; min-width: 22px; content: "";
-  background: linear-gradient(90deg, transparent, rgba(111,143,201,.6), transparent);
-}
-.orn .ln { display: block; }
-.hero { text-align: center; padding: .3rem 0 .9rem; }
-.hero h1 { color: #2f4a82; font-size: clamp(1.4rem, 3.4vw, 2.05rem); font-weight: 700; margin: .3rem 0 0; padding: 0; }
-.sub { display: flex; align-items: center; gap: .9rem; margin-top: .5rem; }
-.sub span { color: #65799f; font-size: 1.05rem; }
+.hero { text-align: center; padding: .4rem 0 1.1rem; }
+.hero h1 { font-size: clamp(1.25rem, 4.6vw, 2.1rem); font-weight: 800; margin: .4rem 0 0; padding: 0; color: #8fdcff;
+  text-shadow: 0 0 18px rgba(79,216,255,.35); line-height: 1.5; }
+.hero h1 .w { color: #fff; }
 
-.st-key-upload_card:hover { border-color: rgba(82,111,174,.95); box-shadow: 0 26px 56px rgba(69,91,145,.2); }
-.st-key-upload_card { transition: box-shadow .3s, border-color .3s;
-  border: 1.6px dashed rgba(103,139,204,.7); border-radius: 32px;
-  padding: 1.5rem 1.2rem 1.2rem; margin: .4rem 0 1rem;
-  background: linear-gradient(135deg, rgba(255,255,255,.58), rgba(222,232,255,.45));
-  box-shadow: 0 20px 46px rgba(69,91,145,.13), inset 0 1px 0 rgba(255,255,255,.9);
-  backdrop-filter: blur(16px) saturate(1.2);
+.st-key-upload_card {
+  border: 3px dashed #4fd8ff; border-radius: 30px; padding: 1.5rem 1.2rem 1.2rem; margin: .4rem 0 1.2rem;
+  background: rgba(8,16,56,.38);
+  box-shadow: 0 0 20px rgba(79,216,255,.4), inset 0 0 30px rgba(79,216,255,.1);
+  backdrop-filter: blur(6px); transition: box-shadow .3s;
 }
+.st-key-upload_card:hover { box-shadow: 0 0 34px rgba(79,216,255,.65), inset 0 0 36px rgba(79,216,255,.16); }
 .up-head { text-align: center; }
-.up-head h2 { color: #2f4a82; font-size: 1.5rem; font-weight: 700; margin: .3rem 0 .1rem; padding: 0; }
-.up-head p { color: #7183a6; margin: .2rem 0 .5rem; }
-.pill {
-  display: inline-flex; align-items: center; gap: .35rem; padding: .25rem .85rem; margin: .25rem .2rem .9rem;
-  border-radius: 99px; color: #425f99; background: rgba(206,219,249,.7);
-  border: 1px solid rgba(111,143,201,.28); font-size: .85rem; font-weight: 500;
-}
-.limit-note { color: #8191b0; font-size: .8rem; text-align: center; margin-top: .6rem; }
+.up-head svg { filter: drop-shadow(0 0 14px rgba(90,170,255,.6)); }
+.up-head h2 { color: #fff; font-size: 1.55rem; font-weight: 800; margin: .5rem 0 .1rem; padding: 0; }
+.up-head p { color: #cfe0ff; opacity: .85; margin: .2rem 0 .9rem; font-size: 1.05rem; }
+.pill { display: inline-flex; align-items: center; gap: .5rem; padding: .4rem 1.1rem; margin: .2rem .3rem .8rem;
+  border-radius: 99px; color: #fff; font-weight: 700; font-size: .95rem; direction: ltr;
+  background: linear-gradient(135deg, rgba(70,100,185,.5), rgba(60,45,130,.55));
+  border: 1px solid rgba(130,175,255,.55); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 0 12px rgba(90,130,255,.25); }
+.limit-note { color: #8fa4d4; font-size: .8rem; text-align: center; margin-top: .6rem; }
 .st-key-upload_card [data-testid="stFileUploaderDropzone"] {
-  border-radius: 18px; background: rgba(255,255,255,.85); border: 1px solid rgba(103,139,204,.45);
+  border-radius: 18px; background: rgba(255,255,255,.05); border: 1px solid rgba(79,216,255,.4);
 }
-
-div[data-testid="stTextInput"] input {
-  border-radius: 14px; border-color: rgba(117,145,195,.38); background: rgba(255,255,255,.85);
+.st-key-upload_card [data-testid="stFileUploaderDropzone"] button {
+  border-radius: 12px; border: 1px solid rgba(79,216,255,.6); background: rgba(79,216,255,.12); color: #fff;
 }
-.file-chip {
-  background: rgba(255,255,255,.78); border: 1px solid rgba(130,155,205,.3);
-  border-radius: 16px; padding: .7rem 1rem; margin: .4rem 0 .8rem; color: #35508a; font-size: .95rem;
-  unicode-bidi: plaintext;
-}
-.file-chip .ok { color: #287a68; font-weight: 700; display: block; margin-bottom: .15rem; }
+div[data-testid="stTextInput"] input { border-radius: 14px; background: rgba(255,255,255,.06); border: 1px solid rgba(120,170,255,.4); color: #fff; }
+div[data-testid="stTextInput"] label p { color: #cfe0ff; }
+.file-chip { background: rgba(255,255,255,.06); border: 1px solid rgba(79,216,255,.35); border-radius: 16px;
+  padding: .7rem 1rem; margin: .4rem 0 .8rem; color: #dbe7ff; font-size: .95rem; unicode-bidi: plaintext; }
+.file-chip .ok { color: #5df0c0; font-weight: 700; display: block; margin-bottom: .15rem; }
 .stButton > button[kind="primary"] {
-  width: 100%; border: 0; border-radius: 16px; min-height: 3.1rem;
-  color: #fff; font-weight: 700; font-size: 1.05rem;
-  background: linear-gradient(100deg, #526fae, #6f9bcf);
-  box-shadow: 0 8px 20px rgba(75,105,166,.25);
+  width: 100%; border: 0; border-radius: 16px; min-height: 3.1rem; color: #fff; font-weight: 800; font-size: 1.08rem;
+  background: linear-gradient(100deg, #1fb5ff, #6a63ff 55%, #b05cff);
+  box-shadow: 0 0 22px rgba(106,99,255,.5);
 }
-.stButton > button[kind="primary"]:hover { border: 0; color: #fff; filter: brightness(1.06); }
-.stButton > button:disabled { opacity: .5; }
+.stButton > button[kind="primary"]:hover { border: 0; color: #fff; filter: brightness(1.1); }
+.stButton > button:disabled { opacity: .45; }
+.stButton > button:not([kind="primary"]) { border-radius: 12px; border: 1px solid rgba(79,216,255,.5); background: rgba(79,216,255,.1); color: #fff; }
 
-.status-card, .stat {
-  border: 1px solid rgba(255,255,255,.9); background: rgba(255,255,255,.58);
-  backdrop-filter: blur(18px) saturate(1.2);
-  box-shadow: 0 18px 40px rgba(90,110,170,.14), inset 0 1px 0 rgba(255,255,255,.9);
-}
-.status-card { border-radius: 28px; padding: 1.1rem 1.2rem; margin: 1rem 0; display: flex; align-items: center; gap: 1rem; }
-.st-main { flex: 1; min-width: 0; }
-.st-drop { position: relative; flex: none; width: 92px; height: 123px; }
-.st-drop svg { position: absolute; inset: 0; width: 100%; height: 100%; filter: drop-shadow(0 8px 10px rgba(80,115,180,.3)); }
-.st-drop b { position: absolute; left: 0; right: 0; top: 56%; text-align: center; color: #1f3563; font-size: 1.05rem; font-weight: 700; text-shadow: 0 1px 2px rgba(255,255,255,.9); direction: ltr; }
-.status-title { color: #2f4a82; font-weight: 700; font-size: 1.05rem; display: flex; align-items: center; gap: .6rem; }
-.spinner {
-  width: 16px; height: 16px; border-radius: 50%; border: 3px solid #cddbf6; border-top-color: #5b82c4;
-  animation: nq-spin 1s linear infinite; display: inline-block;
-}
-@keyframes nq-spin { to { transform: rotate(360deg); } }
-.pbar { height: 14px; border-radius: 99px; background: rgba(200,214,243,.6); overflow: hidden; margin-top: .9rem;
-  box-shadow: inset 0 1px 3px rgba(60,85,140,.18); direction: ltr; }
-.pfill { height: 100%; border-radius: 99px; transition: width 1.6s ease;
-  background: linear-gradient(90deg, #7ea7e6, #5b82c4, #8d7fe0); background-size: 200% 100%; animation: nq-flow 2.4s linear infinite; }
-@keyframes nq-flow { to { background-position: -200% 0; } }
-.ptxt { display: flex; justify-content: space-between; direction: ltr; color: #4a6aa8; font-size: .82rem; font-weight: 600; margin-top: .3rem; }
-.steps { display: flex; justify-content: space-around; gap: .4rem; margin-top: .9rem; }
-.step { text-align: center; color: #7788a9; font-size: .82rem; flex: 1; }
-.step-icon {
-  width: 40px; height: 40px; border-radius: 50%; margin: 0 auto .35rem;
-  display: flex; align-items: center; justify-content: center;
-  background: #eaf0ff; border: 1px solid #c8d6f3; color: #496ba9; font-size: 1.05rem;
-}
-.step.active { color: #2f4a82; font-weight: 600; }
-.step.active .step-icon { background: #d9e8ff; border: 2px solid #7296d0; animation: nq-pulse 1.4s ease-in-out infinite; }
-.step.done .step-icon { background: #dcefe9; color: #287a68; border-color: #a7d1c4; font-weight: 700; }
-@keyframes nq-pulse { 50% { box-shadow: 0 0 0 7px rgba(114,150,208,.18); } }
-.status-note { color: #7788a9; font-size: .8rem; text-align: center; margin-top: .8rem; }
-.status-log { color: #94a1bd; font-size: .72rem; text-align: center; margin-top: .35rem; direction: ltr; word-break: break-word; }
+.prog { margin: 1.2rem 0; padding: 1rem .6rem; }
+.prog-row { display: flex; direction: ltr; align-items: center; gap: 1rem; }
+.p-drop { position: relative; flex: none; width: 84px; height: 112px; filter: drop-shadow(0 0 14px rgba(70,170,255,.65)); }
+.p-drop svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.p-drop b { position: absolute; left: 0; right: 0; top: 54%; text-align: center; color: #fff; font-size: 1.15rem; font-weight: 800; text-shadow: 0 1px 6px rgba(0,20,60,.8); }
+.p-main { flex: 1; min-width: 0; }
+.p-title { direction: rtl; text-align: right; color: #cfe0ff; font-size: 1.05rem; margin-bottom: .5rem; }
+.pbar { height: 32px; border-radius: 99px; padding: 4px; border: 1.5px solid transparent;
+  background: linear-gradient(#071240, #071240) padding-box, linear-gradient(90deg, #4fb8ff, #a56bff) border-box; }
+.pfill { height: 100%; border-radius: 99px; position: relative; overflow: hidden; transition: width 1.4s ease;
+  background: linear-gradient(90deg, #5fe0ff, #6aa5ff 55%, #b58bff); box-shadow: 0 0 14px rgba(110,170,255,.7); }
+.pfill::after { content: ""; position: absolute; inset: 0; background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 20' preserveAspectRatio='none'><path d='M0 10Q15 0 30 10T60 10' fill='none' stroke='white' stroke-opacity='.55' stroke-width='3'/></svg>") repeat-x center / 60px 100%;
+  animation: nq-wave 1.6s linear infinite; }
+@keyframes nq-wave { to { background-position: -60px center; } }
+.p-sub { direction: ltr; display: flex; justify-content: space-between; color: #8fb8ff; font-size: .8rem; margin-top: .35rem; }
+.tl { display: flex; direction: ltr; align-items: flex-start; margin-top: 1.4rem; }
+.tstep { flex: none; width: 112px; text-align: center; color: #dbe7ff; font-size: .82rem; line-height: 1.5; }
+.tcirc { width: 62px; height: 62px; border-radius: 50%; margin: 0 auto .5rem; display: flex; align-items: center; justify-content: center;
+  border: 2px solid transparent; background: linear-gradient(#0a1648, #0a1648) padding-box, linear-gradient(135deg, #4fd8ff, #a56bff) border-box;
+  box-shadow: 0 0 16px rgba(90,150,255,.45); }
+.tstep.dim .tcirc { opacity: .5; box-shadow: none; }
+.tstep.on .tcirc { animation: nq-pulse 1.5s ease-in-out infinite; }
+@keyframes nq-pulse { 50% { box-shadow: 0 0 0 9px rgba(79,216,255,.12), 0 0 22px rgba(90,150,255,.6); } }
+.tstep.wave { opacity: 1; } .tstep.wave.dim { opacity: .5; }
+.tstep.wave .wv-box { height: 62px; display: flex; align-items: center; justify-content: center; margin-bottom: .5rem; filter: drop-shadow(0 0 10px rgba(140,120,255,.6)); }
+.cn { flex: 1; height: 2px; margin-top: 31px; background: linear-gradient(90deg, #4fd8ff, #8a6bff); box-shadow: 0 0 10px rgba(110,170,255,.7); }
+.status-note { color: #8fa4d4; font-size: .8rem; text-align: center; margin-top: .8rem; }
 
-.section-title { color: #2f4a82; font-size: 1.35rem; font-weight: 700; margin: 1.4rem 0 .6rem; }
-.res-file { color: #6a7da3; font-size: .85rem; margin-bottom: .4rem; unicode-bidi: plaintext; }
+.section-title { color: #fff; font-size: 1.35rem; font-weight: 800; margin: 1.4rem 0 .6rem; text-shadow: 0 0 14px rgba(79,216,255,.25); }
+.res-file { color: #9db5e6; font-size: .85rem; margin-bottom: .4rem; unicode-bidi: plaintext; }
 .stats { display: flex; gap: .7rem; margin: .4rem 0 1rem; }
-.stat { flex: 1; text-align: center; padding: .9rem .4rem; border-radius: 22px; }
-.stat b { display: block; color: #2f4a82; font-size: 1.5rem; font-weight: 700; }
-.stat span { color: #6a7da3; font-size: .82rem; }
-[data-testid="stExpander"] {
-  border: 1px solid rgba(255,255,255,.95); border-radius: 18px;
-  background: rgba(255,255,255,.62); box-shadow: 0 8px 22px rgba(69,91,145,.07);
-}
+.stat { flex: 1; text-align: center; padding: .9rem .4rem; border-radius: 22px; background: rgba(255,255,255,.06);
+  border: 1px solid rgba(120,170,255,.3); box-shadow: 0 0 16px rgba(80,120,255,.15); }
+.stat b { display: block; color: #8fdcff; font-size: 1.5rem; font-weight: 800; }
+.stat span { color: #b9c9ea; font-size: .82rem; }
+[data-testid="stExpander"] { border: 1px solid rgba(120,170,255,.3); border-radius: 18px; background: rgba(255,255,255,.05); }
 [data-testid="stExpander"] details { border: 0; background: transparent; }
-.q-row {
-  background: rgba(255,255,255,.66); border-radius: 16px; padding: .65rem 1rem; margin: .4rem 0;
-  border: 1px solid rgba(255,255,255,.95); unicode-bidi: plaintext;
+.q-row { background: rgba(255,255,255,.06); border-radius: 16px; padding: .65rem 1rem; margin: .4rem 0;
+  border: 1px solid rgba(120,170,255,.28); color: #e6efff; unicode-bidi: plaintext; }
+.q-time { color: #6fe0ff; font-weight: 800; margin-left: .7rem; }
+@media (max-width: 520px) {
+  .tstep { width: 92px; font-size: .74rem; } .tcirc { width: 54px; height: 54px; } .cn { margin-top: 27px; }
+  .p-drop { width: 70px; height: 94px; }
 }
-.q-time { color: #4a6aa8; font-weight: 700; margin-left: .7rem; }
-.foot { text-align: center; margin-top: 1.6rem; }
-.foot svg { display: block; margin: 0 auto; }
-.small-note { color: #7788a9; font-size: .85rem; text-align: center; margin-top: .3rem; }
 </style>
-"""
+""".replace("@@LINES@@", BG_LINES)
+
+
+@st.cache_resource(show_spinner=False)
+def build_brand():
+    """الشعار من صورة بجانب app.py، وإن لم توجد يُرسم بديل بالأعمدة الصوتية."""
+    for name in ("naqi_logo_dark.png", "naqi_logo.png"):
+        path = Path(__file__).with_name(name)
+        try:
+            data = base64.b64encode(path.read_bytes()).decode()
+            return f'<div class="brand"><img class="logo-img" alt="NAQI" src="data:image/png;base64,{data}"></div>'
+        except OSError:
+            continue
+    return (
+        '<div class="brand"><div class="wordmark">'
+        f'{wave_svg("l")}{letter_svg("N")}{letter_svg("A")}{letter_svg("Q")}{letter_svg("I")}{wave_svg("r")}'
+        '</div></div>'
+    )
+
 
 HEADER = (
-    f'{build_deco()}<div class="brand"><div class="wordmark">'
-    f'{wave_svg("l")}{letter_svg("N")}{letter_svg("A")}{letter_svg("Q")}{letter_svg("I")}{wave_svg("r")}</div></div>'
-    f'<div class="hero"><div class="orn"><span class="ln"></span>{drop_svg(22)}<span class="ln"></span></div>'
-    '<h1>مساعدك الذكي لتفريغ المحاضرات وتلخيصها</h1>'
-    '</div>'
+    f'{build_brand()}<div class="hero">'
+    '<h1>مساعدك الذكي لتفريغ المحاضرات <span class="w">وتلخيصها</span></h1></div>'
 )
 
 UPLOAD_HEAD = (
-    f'<div class="up-head">{CLOUD_ICON}<h2>ارفع تسجيلك الصوتي هنا</h2>'
-    '<p>اختر الملف من جهازك أو اسحبه وأفلته في هذه المنطقة</p>'
-    f'<span class="pill">♫ MP3</span><span class="pill">{WAVE_ICON} WAV</span>'
-    '<span class="pill">♫ M4A</span></div>'
+    f'<div class="up-head">{CLOUD_ICON}<h2>ارفع تسجيلك الصوتي هنا أو</h2>'
+    '<p>اسحب الملف وأفلته في هذه المنطقة</p>'
+    f'<span class="pill">M4A {NOTE_ICON}</span><span class="pill">WAV {BARS_ICON}</span>'
+    f'<span class="pill">MP3 {NOTE_ICON}</span></div>'
 )
 UPLOAD_FOOT = (
     f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجابايت و{MAX_MINUTES} دقيقة<br>'
@@ -643,49 +641,50 @@ def job_percent(job):
 
 
 def fill_drop(percent):
-    """قطرة كبيرة تمتلئ بالماء بحسب النسبة."""
+    """قطرة زجاجية تمتلئ بالماء بحسب النسبة."""
     level = 76 - 70 * percent / 100
     path = "M30 4C30 4 6 34 6 52a24 24 0 0 0 48 0C54 34 30 4 30 4Z"
     return (
         '<svg viewBox="0 0 60 80" xmlns="http://www.w3.org/2000/svg"><defs>'
         f'<clipPath id="fc"><path d="{path}"/></clipPath>'
-        '<linearGradient id="fw" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fb4ec"/>'
-        '<stop offset="1" stop-color="#4f73b8"/></linearGradient></defs>'
-        f'<path d="{path}" fill="#eef4ff" stroke="#ffffff" stroke-width="1.5"/>'
+        '<linearGradient id="fw" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7fd2ff"/>'
+        '<stop offset="1" stop-color="#3a63d8"/></linearGradient></defs>'
+        f'<path d="{path}" fill="#16307a" fill-opacity=".85"/>'
         f'<g clip-path="url(#fc)"><rect x="0" y="{level:.1f}" width="60" height="80" fill="url(#fw)"/>'
-        f'<path d="M0 {level:.1f}q7.5-5 15 0t15 0 15 0 15 0" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="1.6"/></g>'
-        f'<path d="{path}" fill="none" stroke="#6f93cf" stroke-opacity=".8" stroke-width="1.8"/>'
-        '<ellipse cx="21" cy="46" rx="3.6" ry="9" fill="#fff" fill-opacity=".7" transform="rotate(16 21 46)"/></svg>'
+        f'<path d="M0 {level:.1f}q7.5-5 15 0t15 0 15 0 15 0" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="1.6"/></g>'
+        f'<path d="{path}" fill="none" stroke="#8fd8ff" stroke-opacity=".9" stroke-width="1.8"/>'
+        '<ellipse cx="20" cy="42" rx="3.4" ry="8" fill="#fff" fill-opacity=".45" transform="rotate(16 20 42)"/></svg>'
     )
 
 
 def steps_html(active, percent=0, last_log=""):
-    labels = [("🎧", "تجهيز التسجيل"), ("✨", "تحليل وتلخيص"), ("📝", "عرض النتائج")]
-    items = []
-    for i, (icon, label) in enumerate(labels):
-        cls = "done" if i < active else ("active" if i == active else "")
-        mark = "✓" if i < active else icon
-        items.append(f'<div class="step {cls}"><div class="step-icon">{mark}</div>{label}</div>')
+    done0 = active > 0
+    c0 = CHECK_ICON if done0 else ARROW_ICON
+    cls0 = "" if done0 else "on"
+    cls1 = "wave" + ("" if active >= 1 else " dim")
     note = (
         "نوشك على الانتهاء... قد يتأخر قليلاً عند ازدحام الخدمة."
         if percent >= 90
         else "النسبة تقديرية حسب طول التسجيل. يمكنك تحديث الصفحة دون أن تضيع النتيجة."
     )
-    log = ""
     return (
-        '<div class="status-card"><div class="st-main">'
-        '<div class="status-title"><span class="spinner"></span>جاري معالجة المحاضرة...</div>'
-        f'<div class="pbar"><div class="pfill" style="width:{percent}%"></div></div>'
-        f'<div class="ptxt"><span>{percent}%</span><span>{100 - percent}% متبقٍ</span></div>'
-        f'<div class="steps">{"".join(items)}</div>'
-        f'<div class="status-note">{note}</div>{log}</div>'
-        f'<div class="st-drop">{fill_drop(percent)}<b>{percent}%</b></div></div>'
+        '<div class="prog"><div class="prog-row">'
+        f'<div class="p-drop">{fill_drop(percent)}<b>{percent}%</b></div>'
+        '<div class="p-main"><div class="p-title">جاري تحليل المحاضرة...</div>'
+        f'<div class="pbar"><div class="pfill" style="width:{max(percent, 4)}%"></div></div>'
+        f'<div class="p-sub"><span>{percent}%</span><span>{100 - percent}% متبقٍ</span></div></div></div>'
+        '<div class="tl">'
+        f'<div class="tstep {cls0}"><div class="tcirc">{c0}</div>تم تجهيز الملف</div><div class="cn"></div>'
+        f'<div class="tstep {cls1}"><div class="wv-box">{WAVE_ICON}</div>جاري التحليل والتلخيص</div><div class="cn"></div>'
+        f'<div class="tstep dim"><div class="tcirc">{DOC_ICON}</div>عرض النتائج</div></div>'
+        f'<div class="status-note">{note}</div></div>'
     )
 
 
 def stats_html(cards):
     items = "".join(f'<div class="stat"><b>{v}</b><span>{l}</span></div>' for v, l in cards)
     return f'<div class="stats">{items}</div>'
+
 
 
 # ---------------- عرض الحالة والنتائج ----------------
