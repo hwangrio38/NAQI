@@ -15,11 +15,13 @@ from google.genai import types
 # ---------------- إعدادات التطبيق ----------------
 MODEL = os.environ.get("NAQI_MODEL", "gemini-3.8-flash")
 FALLBACK_MODEL = os.environ.get("NAQI_FALLBACK_MODEL", "gemini-3.6-flash")
+FALLBACK_MODEL_2 = os.environ.get("NAQI_FALLBACK_MODEL_2", "gemini-2.5-flash")
+MODELS = [m for i, m in enumerate([MODEL, FALLBACK_MODEL, FALLBACK_MODEL_2]) if m and m not in [MODEL, FALLBACK_MODEL, FALLBACK_MODEL_2][:i]]
 MAX_MB = 25
 MAX_MINUTES = 60
-MAX_RETRIES = 3
-TIMEOUT_MS = 90_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
-JOB_DEADLINE_S = 270     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
+MAX_RETRIES = 7
+TIMEOUT_MS = 120_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
+JOB_DEADLINE_S = 420     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
 JOB_TTL_S = 2 * 3600     # مدة بقاء النتيجة في ذاكرة الخادم
 MAX_JOBS = 6
 INLINE_LIMIT_MB = 18     # أقل من هذا الحجم يُرسل مباشرة بلا خطوة رفع منفصلة (أسرع)
@@ -133,6 +135,20 @@ def validate(data, max_seconds):
     )
 
 
+def parse_json(text):
+    """يستخلص أول كائن JSON من الرد حتى لو أحاطته علامات ```json أو نص زائد."""
+    text = (text or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`").strip()
+        if text.lower().startswith("json"):
+            text = text[4:]
+    start = text.find("{")
+    if start < 0:
+        raise ValueError("الرد لا يحتوي على JSON.")
+    obj, _ = json.JSONDecoder().raw_decode(text[start:])
+    return obj
+
+
 def is_temporary_api_error(error):
     message = str(error).lower()
     return any(code in message for code in (
@@ -198,40 +214,37 @@ def process(client, audio_bytes, suffix, subject, duration=None,
         prompt = PROMPT.format(subject=subject.strip() or "unspecified", length=length)
         max_seconds = (duration if duration else MAX_MINUTES * 60) + 5
 
-        model = MODEL
         low_thinking = hasattr(types, "ThinkingConfig")
         last_error = ""
         attempts = 0
+        idx = 0
         started = time.time()
-        log(f"بدأ التحليل بالنموذج {model}")
+        log(f"بدأ التحليل بالنموذج {MODELS[0]}")
         while True:
+            model = MODELS[idx % len(MODELS)]
             try:
                 response = client.models.generate_content(
                     model=model,
                     contents=[prompt, audio_part],
                     config=make_config(low_thinking),
                 )
-                segments, questions = validate(json.loads(response.text or ""), max_seconds)
+                segments, questions = validate(parse_json(response.text), max_seconds)
                 stage("complete")
                 return {"status": "ok", "segments": segments, "questions": questions}
             except Exception as error:
                 last_error = str(error)
                 log(f"{model}: {last_error[:160]}")
                 if low_thinking and "thinking" in last_error.lower():
-                    low_thinking = False  # النموذج لا يدعم الإعداد: أعد المحاولة بدونه
+                    low_thinking = False
                     continue
                 attempts += 1
                 if attempts > MAX_RETRIES or time.time() - started > JOB_DEADLINE_S:
                     break
-                missing = "404" in last_error or "not found" in last_error.lower()
-                if model != FALLBACK_MODEL and (attempts >= 2 or missing):
-                    model = FALLBACK_MODEL  # تحويل تلقائي إلى نموذج بديل
-                    log(f"التحويل إلى النموذج البديل {model}")
-                    continue
+                # كل فشل ينقل المحاولة التالية إلى النموذج التالي (الضغط يكون غالباً على نموذج واحد)
+                idx += 1
+                log(f"المحاولة {attempts + 1} بالنموذج {MODELS[idx % len(MODELS)]}")
                 if is_temporary_api_error(error):
-                    time.sleep(min(2 ** attempts, 8))
-                elif not isinstance(error, ValueError):
-                    break  # خطأ غير مؤقت وغير متعلق بصيغة الرد
+                    time.sleep(min(2 * attempts, 8))
 
         return {
             "status": "error",
