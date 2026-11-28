@@ -23,8 +23,11 @@ JOB_DEADLINE_S = 270     # أقصى زمن كلي للمعالجة قبل إظه
 JOB_TTL_S = 2 * 3600     # مدة بقاء النتيجة في ذاكرة الخادم
 MAX_JOBS = 6
 INLINE_LIMIT_MB = 18     # أقل من هذا الحجم يُرسل مباشرة بلا خطوة رفع منفصلة (أسرع)
-ALLOWED = ["mp3", "m4a", "wav"]
-MIME = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav"}
+MIME = {
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
+    ".aac": "audio/aac", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac",
+}
+FORMATS_TEXT = "MP3 · WAV · M4A · AAC · OGG · OPUS · FLAC"
 
 PROMPT = """
 ROLE: You are a teaching assistant for Arabic-speaking university students.
@@ -58,7 +61,7 @@ def fmt(seconds):
 
 
 def get_audio_duration(audio_bytes, filename):
-    """قراءة مدة ملف MP3/M4A/WAV بواسطة Mutagen."""
+    """قراءة مدة الملف الصوتي بواسطة Mutagen."""
     from mutagen import File as MutagenFile
 
     suffix = Path(filename).suffix.lower() or ".mp3"
@@ -289,22 +292,48 @@ def start_job(jobs, client, audio_bytes, name, suffix, subject, duration):
     return job_id
 
 
-# ---------------- التصميم ----------------
+# ---------------- عناصر التصميم (SVG) ----------------
+def drop_svg(width, style=""):
+    """قطرة ماء لامعة. تكرر المعرّف dg عمداً؛ التعريف واحد في كل المواضع."""
+    height = int(width * 1.33)
+    return (
+        f'<svg viewBox="0 0 60 80" width="{width}" height="{height}" style="{style}" '
+        'xmlns="http://www.w3.org/2000/svg"><defs>'
+        '<radialGradient id="dg" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#ffffff"/>'
+        '<stop offset=".35" stop-color="#d3e5fc"/><stop offset=".75" stop-color="#93b8e8"/>'
+        '<stop offset="1" stop-color="#6e97d6"/></radialGradient></defs>'
+        '<path d="M30 4C30 4 6 34 6 52a24 24 0 0 0 48 0C54 34 30 4 30 4Z" fill="url(#dg)" '
+        'stroke="#ffffff" stroke-opacity=".8" stroke-width="1.5"/>'
+        '<ellipse cx="21" cy="47" rx="4.5" ry="10" fill="#ffffff" fill-opacity=".85" '
+        'transform="rotate(16 21 47)"/>'
+        '<path d="M35 72a19 19 0 0 0 15-15" fill="none" stroke="#ffffff" stroke-opacity=".65" '
+        'stroke-width="2.4" stroke-linecap="round"/></svg>'
+    )
+
+
 def build_logo():
-    heights = [10, 20, 32, 44, 52, 44, 32, 20, 10]
+    heights = [10, 22, 34, 46, 54, 46, 34, 22, 10]
     bars = "".join(
-        f'<rect x="{30 + 7 * i}" y="{82 - h / 2:g}" width="4" height="{h}" rx="2" fill="#3f5e9b"/>'
+        f'<rect x="{42 + 7 * i}" y="{84 - h / 2:g}" width="4" height="{h}" rx="2" fill="#3f5e9b"/>'
         for i, h in enumerate(heights)
     )
     return (
-        '<svg viewBox="0 0 120 140" width="88" height="103" xmlns="http://www.w3.org/2000/svg">'
-        '<defs><linearGradient id="nqg" x1="0" y1="0" x2="0" y2="1">'
-        '<stop offset="0" stop-color="#f1f7ff"/><stop offset="1" stop-color="#8fb4e8"/>'
-        '</linearGradient></defs>'
-        '<path d="M8 112Q34 102 60 114Q86 102 112 112L112 124Q86 114 60 128Q34 114 8 124Z" '
-        'fill="#b9cdf0" stroke="#6f93cf" stroke-width="2" stroke-linejoin="round"/>'
-        '<path d="M60 8C60 8 20 52 20 82a40 40 0 0 0 80 0C100 52 60 8 60 8Z" '
-        'fill="url(#nqg)" stroke="#6f93cf" stroke-width="2.5"/>'
+        '<svg class="logo-mark" viewBox="0 0 140 150" width="104" height="111" '
+        'xmlns="http://www.w3.org/2000/svg"><defs>'
+        '<linearGradient id="bk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eef4ff"/>'
+        '<stop offset="1" stop-color="#a9c3ee"/></linearGradient>'
+        '<radialGradient id="lg" cx=".35" cy=".3" r=".85"><stop offset="0" stop-color="#ffffff"/>'
+        '<stop offset=".4" stop-color="#d6e7fc"/><stop offset=".8" stop-color="#94b9e9"/>'
+        '<stop offset="1" stop-color="#7aa3dc"/></radialGradient></defs>'
+        '<path d="M8 104C32 96 54 100 70 112C86 100 108 96 132 104L132 126C108 118 86 122 70 134'
+        'C54 122 32 118 8 126Z" fill="url(#bk)" stroke="#7ea0d8" stroke-width="2" stroke-linejoin="round"/>'
+        '<path d="M70 112V134" stroke="#7ea0d8" stroke-width="2"/>'
+        '<path d="M18 110C36 106 50 109 62 117M18 118C36 114 50 117 62 125M122 110C104 106 90 109 78 117'
+        'M122 118C104 114 90 117 78 125" fill="none" stroke="#ffffff" stroke-opacity=".85" '
+        'stroke-width="1.6" stroke-linecap="round"/>'
+        '<path d="M70 6C70 6 28 54 28 84a42 42 0 0 0 84 0C112 54 70 6 70 6Z" fill="url(#lg)" '
+        'stroke="#6f93cf" stroke-width="2.2"/>'
+        '<ellipse cx="45" cy="66" rx="5" ry="13" fill="#ffffff" fill-opacity=".7" transform="rotate(14 45 66)"/>'
         f'{bars}</svg>'
     )
 
@@ -317,20 +346,36 @@ Q_DROP = (
     '<path d="M32 3C32 3 9 30 9 46a23 23 0 0 0 46 0C55 30 32 3 32 3Z" '
     'fill="url(#qg)" stroke="#2f4a82" stroke-width="5" stroke-linejoin="round"/>'
     '<path d="M41 57L57 71" stroke="#2f4a82" stroke-width="7" stroke-linecap="round"/>'
-    '<ellipse cx="24" cy="40" rx="5" ry="9" fill="#fff" fill-opacity=".75" transform="rotate(20 24 40)"/></svg>'
+    '<ellipse cx="24" cy="40" rx="5" ry="9" fill="#ffffff" fill-opacity=".75" transform="rotate(20 24 40)"/></svg>'
 )
 
+# سحابة الرفع مع شرارات صغيرة كما في التصميم المرجعي
 CLOUD_ICON = (
-    '<svg viewBox="0 0 64 48" width="76" height="57" fill="none" stroke="#4a63a0" '
+    '<svg viewBox="0 0 84 48" width="96" height="55" fill="none" stroke="#4a63a0" '
     'stroke-width="3" stroke-linecap="round" stroke-linejoin="round">'
-    '<path d="M20 38h-2a10 10 0 0 1-1.6-19.9A15 15 0 0 1 45.5 15 11.5 11.5 0 0 1 46 38h-2"/>'
-    '<path d="M32 42V22M25 29l7-7 7 7"/></svg>'
+    '<path d="M8 12l5 4M4 22l6 1M18 4l2 6" stroke-width="2.4" stroke="#6f93cf"/>'
+    '<g transform="translate(18 0)"><path d="M20 38h-2a10 10 0 0 1-1.6-19.9A15 15 0 0 1 45.5 15 '
+    '11.5 11.5 0 0 1 46 38h-2"/><path d="M32 42V22M25 29l7-7 7 7"/></g></svg>'
 )
 WAVE_ICON = (
     '<svg viewBox="0 0 20 14" width="16" height="12" fill="#425f99">'
     '<rect x="1" y="4" width="2.5" height="6" rx="1"/><rect x="5.5" y="1" width="2.5" height="12" rx="1"/>'
     '<rect x="10" y="3" width="2.5" height="8" rx="1"/><rect x="14.5" y="5" width="2.5" height="4" rx="1"/></svg>'
 )
+RIPPLE = (
+    '<svg viewBox="0 0 200 50" width="200" height="50" fill="none" stroke="#8fb0e3" stroke-width="2">'
+    '<ellipse cx="100" cy="30" rx="20" ry="6" stroke-opacity=".7"/>'
+    '<ellipse cx="100" cy="30" rx="44" ry="12" stroke-opacity=".45"/>'
+    '<ellipse cx="100" cy="30" rx="74" ry="18" stroke-opacity=".25"/></svg>'
+)
+
+
+def build_deco():
+    spots = [(6, "left:12%", 36), (9, "right:8%", 30), (21, "right:3%", 26), (34, "left:3%", 44),
+             (52, "right:3%", 34), (66, "left:5%", 28), (82, "right:9%", 40)]
+    items = "".join(drop_svg(w, f"top:{t}%;{side}") for t, side, w in spots)
+    return f'<div class="deco">{items}</div>'
+
 
 CSS = """
 <style>
@@ -339,14 +384,14 @@ html, body, [class*="css"], .stApp { font-family: 'IBM Plex Sans Arabic', sans-s
 .stApp {
   direction: rtl; text-align: right; color: #243b68; isolation: isolate;
   background:
-    radial-gradient(ellipse at 8% 6%, rgba(196,212,255,.7), transparent 36%),
-    radial-gradient(ellipse at 94% 32%, rgba(214,200,245,.5), transparent 34%),
-    radial-gradient(ellipse at 86% 94%, rgba(190,225,243,.6), transparent 38%),
-    linear-gradient(135deg, #f8f7ff 0%, #edf0ff 52%, #e6f1fb 100%);
+    radial-gradient(ellipse at 8% 6%, rgba(196,212,255,.75), transparent 38%),
+    radial-gradient(ellipse at 94% 32%, rgba(214,200,245,.55), transparent 36%),
+    radial-gradient(ellipse at 86% 94%, rgba(190,225,243,.65), transparent 40%),
+    linear-gradient(135deg, #f8f7ff 0%, #ecefff 52%, #e5f0fb 100%);
 }
 .stApp::before {
   content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
-  background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1000' preserveAspectRatio='none'><path d='M0 640C200 560 360 760 560 690S860 560 1000 620V1000H0Z' fill='white' fill-opacity='.38'/><path d='M0 700C220 640 380 820 600 760S880 660 1000 700' fill='none' stroke='white' stroke-opacity='.8' stroke-width='3'/><path d='M0 220C180 150 330 300 540 230S860 130 1000 200' fill='none' stroke='white' stroke-opacity='.55' stroke-width='2.5'/><path d='M0 330C200 270 340 420 560 350S860 250 1000 310' fill='none' stroke='white' stroke-opacity='.4' stroke-width='2'/></svg>") center / cover no-repeat;
+  background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1000' preserveAspectRatio='xMidYMid slice'><defs><linearGradient id='a' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%23d9d3fa' stop-opacity='.85'/><stop offset='1' stop-color='%23c3dbf8' stop-opacity='.55'/></linearGradient><linearGradient id='b' x1='1' y1='0' x2='0' y2='1'><stop offset='0' stop-color='%23c8d8fb' stop-opacity='.7'/><stop offset='1' stop-color='%23e9dcf9' stop-opacity='.5'/></linearGradient></defs><path d='M0 170C200 70 340 280 570 190S880 70 1000 150V0H0Z' fill='url(%23a)'/><path d='M1000 430C820 330 700 570 520 490S180 430 0 510V1000H1000Z' fill='url(%23b)' fill-opacity='.6'/><path d='M0 640C220 560 380 780 600 700S880 600 1000 660' fill='none' stroke='white' stroke-opacity='.85' stroke-width='3'/><path d='M0 720C240 650 400 830 620 770S890 680 1000 720' fill='none' stroke='white' stroke-opacity='.55' stroke-width='2'/><path d='M0 250C180 180 330 330 540 260S860 160 1000 230' fill='none' stroke='white' stroke-opacity='.6' stroke-width='2.5'/><path d='M0 340C200 280 340 430 560 360S860 260 1000 320' fill='none' stroke='white' stroke-opacity='.4' stroke-width='2'/></svg>") center / cover no-repeat;
 }
 [data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid="stSidebarCollapsedControl"],
 [data-testid="stToolbar"], [data-testid="stHeader"], [data-testid="stDecoration"], .stAppToolbar,
@@ -355,15 +400,10 @@ html, body, [class*="css"], .stApp { font-family: 'IBM Plex Sans Arabic', sans-s
 .stMarkdown p, .stMarkdown li { unicode-bidi: plaintext; }
 
 .deco { position: fixed; inset: 0; pointer-events: none; z-index: -1; }
-.deco i {
-  position: absolute; width: var(--s); height: var(--s); border-radius: 0 50% 50% 50%;
-  transform: rotate(45deg); opacity: .92;
-  background: radial-gradient(circle at 30% 30%, #fff 0, #e6f0ff 26%, #a9c7f0 68%, #86aee2 100%);
-  box-shadow: 0 6px 14px rgba(80,115,180,.25), inset -3px -3px 6px rgba(255,255,255,.7);
-}
+.deco svg { position: absolute; filter: drop-shadow(0 8px 10px rgba(80,115,180,.28)); }
 
 .brand { text-align: center; margin-bottom: .1rem; }
-.brand svg.logo-mark { filter: drop-shadow(0 8px 14px rgba(80,115,180,.25)); }
+.brand svg.logo-mark { filter: drop-shadow(0 10px 16px rgba(80,115,180,.3)); }
 .wordmark {
   direction: ltr; display: inline-flex; align-items: center; justify-content: center;
   font-family: 'Montserrat', 'IBM Plex Sans Arabic', sans-serif; font-weight: 800;
@@ -371,16 +411,23 @@ html, body, [class*="css"], .stApp { font-family: 'IBM Plex Sans Arabic', sans-s
   margin-top: .2rem;
 }
 .wordmark .q-drop { height: .98em; width: .86em; margin: 0 .06em 0 .02em; transform: translateY(.06em); }
-.hero { text-align: center; padding: .8rem 0 .9rem; }
-.hero h1 { color: #2f4a82; font-size: clamp(1.4rem, 3.4vw, 2.05rem); font-weight: 700; margin: 0; padding: 0; }
-.hero p { color: #65799f; font-size: 1.05rem; margin: .45rem 0 0; }
+.orn { display: flex; align-items: center; justify-content: center; gap: .8rem; max-width: 460px; margin: .7rem auto .2rem; }
+.orn .ln, .sub::before, .sub::after {
+  flex: 1; height: 1px; min-width: 22px; content: "";
+  background: linear-gradient(90deg, transparent, rgba(111,143,201,.6), transparent);
+}
+.orn .ln { display: block; }
+.hero { text-align: center; padding: .3rem 0 .9rem; }
+.hero h1 { color: #2f4a82; font-size: clamp(1.4rem, 3.4vw, 2.05rem); font-weight: 700; margin: .3rem 0 0; padding: 0; }
+.sub { display: flex; align-items: center; gap: .9rem; margin-top: .5rem; }
+.sub span { color: #65799f; font-size: 1.05rem; }
 
 .st-key-upload_card {
   border: 1.6px dashed rgba(103,139,204,.7); border-radius: 32px;
-  padding: 1.5rem 1.2rem 1.2rem; margin: .4rem 0 1rem; gap: 0 !important;
-  background: linear-gradient(135deg, rgba(255,255,255,.7), rgba(226,235,255,.55));
-  box-shadow: 0 18px 42px rgba(69,91,145,.12), inset 0 1px 0 rgba(255,255,255,.9);
-  backdrop-filter: blur(14px);
+  padding: 1.5rem 1.2rem 1.2rem; margin: .4rem 0 1rem;
+  background: linear-gradient(135deg, rgba(255,255,255,.58), rgba(222,232,255,.45));
+  box-shadow: 0 20px 46px rgba(69,91,145,.13), inset 0 1px 0 rgba(255,255,255,.9);
+  backdrop-filter: blur(16px) saturate(1.2);
 }
 .up-head { text-align: center; }
 .up-head h2 { color: #2f4a82; font-size: 1.5rem; font-weight: 700; margin: .3rem 0 .1rem; padding: 0; }
@@ -391,29 +438,19 @@ html, body, [class*="css"], .stApp { font-family: 'IBM Plex Sans Arabic', sans-s
   border: 1px solid rgba(111,143,201,.28); font-size: .85rem; font-weight: 500;
 }
 .limit-note { color: #8191b0; font-size: .8rem; text-align: center; margin-top: .6rem; }
-/* منطقة الرفع تُرسم كزر عربي، وكل ما بداخلها شفاف لكنه يبقى قابلاً للنقر */
 .st-key-upload_card [data-testid="stFileUploaderDropzone"] {
-  position: relative; display: block; height: 58px; min-height: 58px; padding: 0; overflow: hidden;
-  border-radius: 18px; border: 1px solid rgba(103,139,204,.55); background: rgba(255,255,255,.92);
-  box-shadow: 0 6px 16px rgba(75,105,166,.12);
+  border-radius: 18px; background: rgba(255,255,255,.85); border: 1px solid rgba(103,139,204,.45);
 }
-.st-key-upload_card [data-testid="stFileUploaderDropzone"] > * { opacity: 0; }
-.st-key-upload_card [data-testid="stFileUploaderDropzone"]::after {
-  content: "⬆  اختيار ملف صوتي"; position: absolute; inset: 0; display: flex; align-items: center;
-  justify-content: center; pointer-events: none; color: #3f5e9b; font-weight: 700; font-size: 1.05rem;
-  font-family: 'IBM Plex Sans Arabic', sans-serif; white-space: nowrap;
-}
-.st-key-upload_card [data-testid="stFileUploaderFile"],
-.st-key-upload_card [data-testid="stFileUploaderDeleteBtn"] { display: none !important; }
 
 div[data-testid="stTextInput"] input {
   border-radius: 14px; border-color: rgba(117,145,195,.38); background: rgba(255,255,255,.85);
 }
 .file-chip {
-  background: rgba(255,255,255,.8); border: 1px solid rgba(130,155,205,.3);
+  background: rgba(255,255,255,.78); border: 1px solid rgba(130,155,205,.3);
   border-radius: 16px; padding: .7rem 1rem; margin: .4rem 0 .8rem; color: #35508a; font-size: .95rem;
   unicode-bidi: plaintext;
 }
+.file-chip .ok { color: #287a68; font-weight: 700; display: block; margin-bottom: .15rem; }
 .stButton > button[kind="primary"] {
   width: 100%; border: 0; border-radius: 16px; min-height: 3.1rem;
   color: #fff; font-weight: 700; font-size: 1.05rem;
@@ -423,66 +460,64 @@ div[data-testid="stTextInput"] input {
 .stButton > button[kind="primary"]:hover { border: 0; color: #fff; filter: brightness(1.06); }
 .stButton > button:disabled { opacity: .5; }
 
-.status-card {
-  border: 1px solid rgba(255,255,255,.95); border-radius: 26px; padding: 1.2rem 1.3rem; margin: 1rem 0;
-  background: rgba(255,255,255,.72); backdrop-filter: blur(12px); box-shadow: 0 14px 36px rgba(69,91,145,.12);
+.status-card, .stat {
+  border: 1px solid rgba(255,255,255,.9); background: rgba(255,255,255,.58);
+  backdrop-filter: blur(18px) saturate(1.2);
+  box-shadow: 0 18px 40px rgba(90,110,170,.14), inset 0 1px 0 rgba(255,255,255,.9);
 }
-.status-title { color: #2f4a82; font-weight: 700; font-size: 1.1rem; display: flex; align-items: center; gap: .6rem; }
+.status-card { border-radius: 28px; padding: 1.1rem 1.2rem; margin: 1rem 0; display: flex; align-items: center; gap: 1rem; }
+.st-main { flex: 1; min-width: 0; }
+.st-drop { position: relative; flex: none; width: 76px; height: 101px; }
+.st-drop svg { position: absolute; inset: 0; width: 100%; height: 100%; filter: drop-shadow(0 8px 10px rgba(80,115,180,.3)); }
+.st-drop b { position: absolute; left: 0; right: 0; top: 52%; text-align: center; color: #2f4a82; font-size: .95rem; direction: ltr; }
+.status-title { color: #2f4a82; font-weight: 700; font-size: 1.05rem; display: flex; align-items: center; gap: .6rem; }
 .spinner {
-  width: 18px; height: 18px; border-radius: 50%; border: 3px solid #cddbf6; border-top-color: #5b82c4;
+  width: 16px; height: 16px; border-radius: 50%; border: 3px solid #cddbf6; border-top-color: #5b82c4;
   animation: nq-spin 1s linear infinite; display: inline-block;
 }
 @keyframes nq-spin { to { transform: rotate(360deg); } }
-.steps { display: flex; justify-content: space-around; gap: .5rem; margin-top: 1rem; }
-.step { text-align: center; color: #7788a9; font-size: .9rem; flex: 1; }
+.steps { display: flex; justify-content: space-around; gap: .4rem; margin-top: .9rem; }
+.step { text-align: center; color: #7788a9; font-size: .82rem; flex: 1; }
 .step-icon {
-  width: 44px; height: 44px; border-radius: 50%; margin: 0 auto .4rem;
+  width: 40px; height: 40px; border-radius: 50%; margin: 0 auto .35rem;
   display: flex; align-items: center; justify-content: center;
-  background: #eaf0ff; border: 1px solid #c8d6f3; color: #496ba9; font-size: 1.15rem;
+  background: #eaf0ff; border: 1px solid #c8d6f3; color: #496ba9; font-size: 1.05rem;
 }
 .step.active { color: #2f4a82; font-weight: 600; }
 .step.active .step-icon { background: #d9e8ff; border: 2px solid #7296d0; animation: nq-pulse 1.4s ease-in-out infinite; }
 .step.done .step-icon { background: #dcefe9; color: #287a68; border-color: #a7d1c4; font-weight: 700; }
 @keyframes nq-pulse { 50% { box-shadow: 0 0 0 7px rgba(114,150,208,.18); } }
-.status-note { color: #7788a9; font-size: .85rem; text-align: center; margin-top: .9rem; }
-.status-log { color: #94a1bd; font-size: .75rem; text-align: center; margin-top: .4rem; direction: ltr; word-break: break-word; }
+.status-note { color: #7788a9; font-size: .8rem; text-align: center; margin-top: .8rem; }
+.status-log { color: #94a1bd; font-size: .72rem; text-align: center; margin-top: .35rem; direction: ltr; word-break: break-word; }
 
 .section-title { color: #2f4a82; font-size: 1.35rem; font-weight: 700; margin: 1.4rem 0 .6rem; }
 .res-file { color: #6a7da3; font-size: .85rem; margin-bottom: .4rem; unicode-bidi: plaintext; }
 .stats { display: flex; gap: .7rem; margin: .4rem 0 1rem; }
-.stat {
-  flex: 1; text-align: center; padding: .9rem .4rem; border-radius: 20px;
-  background: rgba(255,255,255,.74); border: 1px solid rgba(255,255,255,.95);
-  backdrop-filter: blur(10px); box-shadow: 0 10px 26px rgba(69,91,145,.09);
-}
+.stat { flex: 1; text-align: center; padding: .9rem .4rem; border-radius: 22px; }
 .stat b { display: block; color: #2f4a82; font-size: 1.5rem; font-weight: 700; }
 .stat span { color: #6a7da3; font-size: .82rem; }
 [data-testid="stExpander"] {
   border: 1px solid rgba(255,255,255,.95); border-radius: 18px;
-  background: rgba(255,255,255,.7); box-shadow: 0 8px 22px rgba(69,91,145,.07);
+  background: rgba(255,255,255,.62); box-shadow: 0 8px 22px rgba(69,91,145,.07);
 }
 [data-testid="stExpander"] details { border: 0; background: transparent; }
 .q-row {
-  background: rgba(255,255,255,.72); border-radius: 16px; padding: .65rem 1rem; margin: .4rem 0;
+  background: rgba(255,255,255,.66); border-radius: 16px; padding: .65rem 1rem; margin: .4rem 0;
   border: 1px solid rgba(255,255,255,.95); unicode-bidi: plaintext;
 }
 .q-time { color: #4a6aa8; font-weight: 700; margin-left: .7rem; }
-.small-note { color: #7788a9; font-size: .85rem; text-align: center; margin-top: 1.4rem; }
+.foot { text-align: center; margin-top: 1.6rem; }
+.foot svg { display: block; margin: 0 auto; }
+.small-note { color: #7788a9; font-size: .85rem; text-align: center; margin-top: .3rem; }
 </style>
 """
 
-DECO = (
-    '<div class="deco">'
-    '<i style="top:12%;right:6%;--s:26px"></i><i style="top:27%;left:4%;--s:20px"></i>'
-    '<i style="top:55%;right:3%;--s:30px"></i><i style="top:70%;left:6%;--s:24px"></i>'
-    '<i style="top:90%;right:14%;--s:18px"></i></div>'
-)
-
 HEADER = (
-    f'{DECO}<div class="brand">{build_logo().replace("<svg ", "<svg class=\"logo-mark\" ", 1)}'
+    f'{build_deco()}<div class="brand">{build_logo()}'
     f'<div><div class="wordmark"><span>N</span><span>A</span>{Q_DROP}<span>I</span></div></div></div>'
-    '<div class="hero"><h1>مساعدك الذكي لتفريغ المحاضرات وتلخيصها</h1>'
-    '<p>حوّل تسجيلك الصوتي إلى ملخص منظم ومفهوم بسهولة</p></div>'
+    f'<div class="hero"><div class="orn"><span class="ln"></span>{drop_svg(22)}<span class="ln"></span></div>'
+    '<h1>مساعدك الذكي لتفريغ المحاضرات وتلخيصها</h1>'
+    '<div class="sub"><span>حوّل تسجيلك الصوتي إلى ملخص منظم ومفهوم بسهولة</span></div></div>'
 )
 
 UPLOAD_HEAD = (
@@ -491,7 +526,14 @@ UPLOAD_HEAD = (
     f'<span class="pill">♫ MP3</span><span class="pill">{WAVE_ICON} WAV</span>'
     '<span class="pill">♫ M4A</span></div>'
 )
-UPLOAD_FOOT = f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجابايت و{MAX_MINUTES} دقيقة</div>'
+UPLOAD_FOOT = (
+    f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجابايت و{MAX_MINUTES} دقيقة<br>'
+    f'<span style="direction:ltr;unicode-bidi:isolate">{FORMATS_TEXT}</span></div>'
+)
+FOOTER = (
+    f'<div class="foot">{drop_svg(20)}{RIPPLE}'
+    '<div class="small-note">NAQI · من التسجيل الطويل إلى ما يهمّك فقط</div></div>'
+)
 
 
 def steps_html(active, elapsed=0, last_log=""):
@@ -501,13 +543,14 @@ def steps_html(active, elapsed=0, last_log=""):
         cls = "done" if i < active else ("active" if i == active else "")
         mark = "✓" if i < active else icon
         items.append(f'<div class="step {cls}"><div class="step-icon">{mark}</div>{label}</div>')
-    note = f"مضى {fmt(elapsed)}. قد تستغرق المعالجة دقيقة أو أكثر حسب طول التسجيل، ويمكنك تحديث الصفحة دون أن تضيع."
+    note = "قد تستغرق المعالجة دقيقة أو أكثر حسب طول التسجيل، ويمكنك تحديث الصفحة دون أن تضيع."
     log = f'<div class="status-log">{html.escape(last_log)}</div>' if last_log else ""
     return (
-        '<div class="status-card"><div class="status-title"><span class="spinner"></span>'
-        'جاري معالجة المحاضرة...</div>'
+        '<div class="status-card"><div class="st-main">'
+        '<div class="status-title"><span class="spinner"></span>جاري معالجة المحاضرة...</div>'
         f'<div class="steps">{"".join(items)}</div>'
         f'<div class="status-note">{note}</div>{log}</div>'
+        f'<div class="st-drop">{drop_svg(76)}<b>{fmt(elapsed)}</b></div></div>'
     )
 
 
@@ -664,9 +707,8 @@ busy = bool(job and job["status"] == "running")
 
 with st.container(key="upload_card"):
     st.markdown(UPLOAD_HEAD, unsafe_allow_html=True)
-    audio_file = st.file_uploader(
-        "اختيار التسجيل الصوتي", type=ALLOWED, label_visibility="collapsed"
-    )
+    # بلا فلتر للصيغ: نفحص الصيغة بأنفسنا ونُظهر رسالة واضحة (رفض Streamlit الصامت كان يخفي السبب)
+    audio_file = st.file_uploader("اختيار التسجيل الصوتي", label_visibility="collapsed")
     st.markdown(UPLOAD_FOOT, unsafe_allow_html=True)
 
 subject = st.text_input(
@@ -675,15 +717,19 @@ subject = st.text_input(
 
 ready = False
 info = None
+suffix = ""
 if audio_file:
+    suffix = Path(audio_file.name).suffix.lower()
     info = current_file_info(audio_file)
     duration_label = fmt(info["duration"]) if info["duration"] else "غير معروفة"
     st.markdown(
-        f'<div class="file-chip">🎵 <b>{html.escape(info["name"])}</b> · '
-        f'{info["size_mb"]:.1f} MB · {duration_label}</div>',
+        f'<div class="file-chip"><span class="ok">✅ تم استلام الملف</span>'
+        f'🎵 <b>{html.escape(info["name"])}</b> · {info["size_mb"]:.1f} MB · {duration_label}</div>',
         unsafe_allow_html=True,
     )
-    if info["size_mb"] > MAX_MB:
+    if suffix not in MIME:
+        st.error(f"صيغة الملف ({suffix or 'غير معروفة'}) غير مدعومة. الصيغ المدعومة: {FORMATS_TEXT}")
+    elif info["size_mb"] > MAX_MB:
         st.error(f"حجم الملف يتجاوز الحد الأقصى ({MAX_MB} MB). قصّ التسجيل أو اضغطه.")
     elif info["duration"] and info["duration"] > MAX_MINUTES * 60:
         st.error(
@@ -701,7 +747,6 @@ run_analysis = st.button(
 
 if run_analysis and ready:
     st.session_state.pop("play_key", None)
-    suffix = Path(audio_file.name).suffix.lower() or ".mp3"
     job_id = start_job(
         JOBS, client, audio_file.getvalue(), audio_file.name, suffix, subject, info["duration"]
     )
@@ -714,7 +759,4 @@ if job:
     else:
         show_results(job["id"])
 
-st.markdown(
-    '<div class="small-note">NAQI · من التسجيل الطويل إلى ما يهمّك فقط 💧</div>',
-    unsafe_allow_html=True,
-)
+st.markdown(FOOTER, unsafe_allow_html=True)
