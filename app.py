@@ -1,6 +1,7 @@
 """NAQI: تحويل تسجيل المحاضرة إلى مقاطع منظّمة وملخّصة."""
 import html
 import json
+import math
 import os
 import tempfile
 import threading
@@ -402,6 +403,8 @@ html, body, [class*="css"], .stApp { font-family: 'IBM Plex Sans Arabic', sans-s
     radial-gradient(ellipse at 86% 94%, rgba(190,225,243,.65), transparent 40%),
     linear-gradient(135deg, #f8f7ff 0%, #ecefff 52%, #e5f0fb 100%);
 }
+.block-container { animation: nq-in .7s ease both; }
+@keyframes nq-in { from { opacity: 0; transform: translateY(14px); } }
 .stApp::before {
   content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1000' preserveAspectRatio='xMidYMid slice'><defs><linearGradient id='a' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%23d9d3fa' stop-opacity='.85'/><stop offset='1' stop-color='%23c3dbf8' stop-opacity='.55'/></linearGradient><linearGradient id='b' x1='1' y1='0' x2='0' y2='1'><stop offset='0' stop-color='%23c8d8fb' stop-opacity='.7'/><stop offset='1' stop-color='%23e9dcf9' stop-opacity='.5'/></linearGradient></defs><path d='M0 170C200 70 340 280 570 190S880 70 1000 150V0H0Z' fill='url(%23a)'/><path d='M1000 430C820 330 700 570 520 490S180 430 0 510V1000H1000Z' fill='url(%23b)' fill-opacity='.6'/><path d='M0 640C220 560 380 780 600 700S880 600 1000 660' fill='none' stroke='white' stroke-opacity='.85' stroke-width='3'/><path d='M0 720C240 650 400 830 620 770S890 680 1000 720' fill='none' stroke='white' stroke-opacity='.55' stroke-width='2'/><path d='M0 250C180 180 330 330 540 260S860 160 1000 230' fill='none' stroke='white' stroke-opacity='.6' stroke-width='2.5'/><path d='M0 340C200 280 340 430 560 360S860 260 1000 320' fill='none' stroke='white' stroke-opacity='.4' stroke-width='2'/></svg>") center / cover no-repeat;
@@ -435,7 +438,8 @@ html, body, [class*="css"], .stApp { font-family: 'IBM Plex Sans Arabic', sans-s
 .sub { display: flex; align-items: center; gap: .9rem; margin-top: .5rem; }
 .sub span { color: #65799f; font-size: 1.05rem; }
 
-.st-key-upload_card {
+.st-key-upload_card:hover { border-color: rgba(82,111,174,.95); box-shadow: 0 26px 56px rgba(69,91,145,.2); }
+.st-key-upload_card { transition: box-shadow .3s, border-color .3s;
   border: 1.6px dashed rgba(103,139,204,.7); border-radius: 32px;
   padding: 1.5rem 1.2rem 1.2rem; margin: .4rem 0 1rem;
   background: linear-gradient(135deg, rgba(255,255,255,.58), rgba(222,232,255,.45));
@@ -480,15 +484,21 @@ div[data-testid="stTextInput"] input {
 }
 .status-card { border-radius: 28px; padding: 1.1rem 1.2rem; margin: 1rem 0; display: flex; align-items: center; gap: 1rem; }
 .st-main { flex: 1; min-width: 0; }
-.st-drop { position: relative; flex: none; width: 76px; height: 101px; }
+.st-drop { position: relative; flex: none; width: 92px; height: 123px; }
 .st-drop svg { position: absolute; inset: 0; width: 100%; height: 100%; filter: drop-shadow(0 8px 10px rgba(80,115,180,.3)); }
-.st-drop b { position: absolute; left: 0; right: 0; top: 52%; text-align: center; color: #2f4a82; font-size: .95rem; direction: ltr; }
+.st-drop b { position: absolute; left: 0; right: 0; top: 56%; text-align: center; color: #1f3563; font-size: 1.05rem; font-weight: 700; text-shadow: 0 1px 2px rgba(255,255,255,.9); direction: ltr; }
 .status-title { color: #2f4a82; font-weight: 700; font-size: 1.05rem; display: flex; align-items: center; gap: .6rem; }
 .spinner {
   width: 16px; height: 16px; border-radius: 50%; border: 3px solid #cddbf6; border-top-color: #5b82c4;
   animation: nq-spin 1s linear infinite; display: inline-block;
 }
 @keyframes nq-spin { to { transform: rotate(360deg); } }
+.pbar { height: 14px; border-radius: 99px; background: rgba(200,214,243,.6); overflow: hidden; margin-top: .9rem;
+  box-shadow: inset 0 1px 3px rgba(60,85,140,.18); direction: ltr; }
+.pfill { height: 100%; border-radius: 99px; transition: width 1.6s ease;
+  background: linear-gradient(90deg, #7ea7e6, #5b82c4, #8d7fe0); background-size: 200% 100%; animation: nq-flow 2.4s linear infinite; }
+@keyframes nq-flow { to { background-position: -200% 0; } }
+.ptxt { display: flex; justify-content: space-between; direction: ltr; color: #4a6aa8; font-size: .82rem; font-weight: 600; margin-top: .3rem; }
 .steps { display: flex; justify-content: space-around; gap: .4rem; margin-top: .9rem; }
 .step { text-align: center; color: #7788a9; font-size: .82rem; flex: 1; }
 .step-icon {
@@ -549,21 +559,51 @@ FOOTER = (
 )
 
 
-def steps_html(active, elapsed=0, last_log=""):
+def job_percent(job):
+    """نسبة تقديرية: Gemini لا يُرجع تقدماً حقيقياً، فنقدّر من زمن المعالجة المتوقع لطول التسجيل."""
+    if job["status"] != "running":
+        return 100
+    elapsed = time.time() - job["created"]
+    if job["stage"] == "preparing":
+        return min(10, int(elapsed * 2))
+    expected = max(30.0, 20 + (job.get("duration") or 600) * 0.1)
+    return min(95, 10 + int(85 * (1 - math.exp(-elapsed / expected))))
+
+
+def fill_drop(percent):
+    """قطرة كبيرة تمتلئ بالماء بحسب النسبة."""
+    level = 76 - 70 * percent / 100
+    path = "M30 4C30 4 6 34 6 52a24 24 0 0 0 48 0C54 34 30 4 30 4Z"
+    return (
+        '<svg viewBox="0 0 60 80" xmlns="http://www.w3.org/2000/svg"><defs>'
+        f'<clipPath id="fc"><path d="{path}"/></clipPath>'
+        '<linearGradient id="fw" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fb4ec"/>'
+        '<stop offset="1" stop-color="#4f73b8"/></linearGradient></defs>'
+        f'<path d="{path}" fill="#eef4ff" stroke="#ffffff" stroke-width="1.5"/>'
+        f'<g clip-path="url(#fc)"><rect x="0" y="{level:.1f}" width="60" height="80" fill="url(#fw)"/>'
+        f'<path d="M0 {level:.1f}q7.5-5 15 0t15 0 15 0 15 0" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="1.6"/></g>'
+        f'<path d="{path}" fill="none" stroke="#6f93cf" stroke-opacity=".8" stroke-width="1.8"/>'
+        '<ellipse cx="21" cy="46" rx="3.6" ry="9" fill="#fff" fill-opacity=".7" transform="rotate(16 21 46)"/></svg>'
+    )
+
+
+def steps_html(active, percent=0, last_log=""):
     labels = [("🎧", "تجهيز التسجيل"), ("✨", "تحليل وتلخيص بواسطة Gemini"), ("📝", "عرض النتائج")]
     items = []
     for i, (icon, label) in enumerate(labels):
         cls = "done" if i < active else ("active" if i == active else "")
         mark = "✓" if i < active else icon
         items.append(f'<div class="step {cls}"><div class="step-icon">{mark}</div>{label}</div>')
-    note = "قد تستغرق المعالجة دقيقة أو أكثر حسب طول التسجيل، ويمكنك تحديث الصفحة دون أن تضيع."
+    note = "النسبة تقديرية حسب طول التسجيل. يمكنك تحديث الصفحة دون أن تضيع النتيجة."
     log = f'<div class="status-log">{html.escape(last_log)}</div>' if last_log else ""
     return (
         '<div class="status-card"><div class="st-main">'
         '<div class="status-title"><span class="spinner"></span>جاري معالجة المحاضرة...</div>'
+        f'<div class="pbar"><div class="pfill" style="width:{percent}%"></div></div>'
+        f'<div class="ptxt"><span>{percent}%</span><span>{100 - percent}% متبقٍ</span></div>'
         f'<div class="steps">{"".join(items)}</div>'
         f'<div class="status-note">{note}</div>{log}</div>'
-        f'<div class="st-drop">{drop_svg(76)}<b>{fmt(elapsed)}</b></div></div>'
+        f'<div class="st-drop">{fill_drop(percent)}<b>{percent}%</b></div></div>'
     )
 
 
@@ -611,7 +651,7 @@ def job_status_panel(job_id):
     active = {"preparing": 0, "analyzing": 1, "complete": 2}.get(job["stage"], 0)
     last_log = job["log"][-1] if job["log"] else ""
     st.markdown(
-        steps_html(active, int(time.time() - job["created"]), last_log), unsafe_allow_html=True
+        steps_html(active, job_percent(job), last_log), unsafe_allow_html=True
     )
 
 
