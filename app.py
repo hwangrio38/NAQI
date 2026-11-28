@@ -592,16 +592,29 @@ div[data-testid="stTextInput"] label p { color: #cfe0ff; }
 """.replace("@@LINES@@", BG_LINES)
 
 
-@st.cache_resource(show_spinner=False)
-def build_brand():
-    """الشعار من صورة بجانب app.py، وإن لم توجد يُرسم بديل بالأعمدة الصوتية."""
+def find_logo():
+    """يبحث عن ملف الشعار بجانب app.py وفي مجلد التشغيل (الداكن أولاً)."""
+    folders = []
+    for folder in (Path(__file__).resolve().parent, Path.cwd()):
+        if folder not in folders:
+            folders.append(folder)
     for name in ("naqi_logo_dark.png", "naqi_logo.png"):
-        path = Path(__file__).with_name(name)
+        for folder in folders:
+            path = folder / name
+            if path.is_file():
+                return path
+    return None
+
+
+def build_brand():
+    """يُقرأ الملف في كل تشغيل (بلا تخزين مؤقت) فيظهر الشعار الجديد فور رفعه."""
+    path = find_logo()
+    if path is not None:
         try:
             data = base64.b64encode(path.read_bytes()).decode()
             return f'<div class="brand"><img class="logo-img" alt="NAQI" src="data:image/png;base64,{data}"></div>'
         except OSError:
-            continue
+            pass
     return (
         '<div class="brand"><div class="wordmark">'
         f'{wave_svg("l")}{letter_svg("N")}{letter_svg("A")}{letter_svg("Q")}{letter_svg("I")}{wave_svg("r")}'
