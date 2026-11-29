@@ -26,8 +26,9 @@ MAX_MB = 25
 MAX_MINUTES = 60
 MAX_RETRIES = 7
 TIMEOUT_MS = 120_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
-JOB_DEADLINE_S = 360     # أقصى انتظار كلي قبل إظهار الخطأ (ليس الزمن المعتاد)
-CHUNK_S = 480            # طول كل جزء يُحلَّل بالتوازي (8 دقائق)
+JOB_DEADLINE_S = 240     # أقصى انتظار للمحاولة الأولى (ليس الزمن المعتاد)
+RETRY_DEADLINE_S = 150   # أقصى انتظار لإعادة تحليل الأجزاء التي فشلت
+CHUNK_S = 360            # طول كل جزء يُحلَّل بالتوازي (6 دقائق)
 MAX_PARALLEL = 6         # أقصى عدد أجزاء تُرسل معاً
 MAX_ATTEMPTS = 5         # محاولات كل جزء قبل اعتباره فاشلاً     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
 JOB_TTL_S = 2 * 3600     # مدة بقاء النتيجة في ذاكرة الخادم
@@ -43,37 +44,39 @@ PROMPT = """
 ROLE: You are an expert teaching assistant for Arabic-speaking university students.
 CONTEXT: The audio is a university lecture recorded by a student. The lecturer speaks an Arabic
 dialect, often mixed with English terms. Subject: "{subject}". Audio length: {length}.
-TASK: Split the lecture into topic segments. For each segment decide if it is RELEVANT
-(explanation, definition, example, exam hint, assignment) or SIDE-TALK (jokes, attendance, small talk,
-unrelated stories, logistics). For RELEVANT segments write a structured Arabic summary and the
-transcript. Also list the questions asked during the lecture, with their answers.
-SUMMARY STYLE: understand the dialect, but write the summary ONLY in Modern Standard Arabic (fusha),
-never in dialect. Pick the form that fits each segment:
-- A new concept is introduced: a short definition, written as "**التعريف:** ...".
-- Differences or a comparison between things: a Markdown table.
-- Several separate pieces of information: bullet points, each line starting with "- ".
-Be concise (at most about 80 words per segment).
-TRANSCRIPT: for each RELEVANT segment, the words spoken in that segment as the lecturer said them
-(dialect is fine), without filler sounds, in short paragraphs separated by \\n. Use "" for side-talk.
-TERMS: every medical or technical term you hear must be written, in the summary, the transcript and the
-questions, exactly as (English term: Arabic meaning), for example (Cholecystitis: التهاب المرارة).
-English letters may appear ONLY inside such parentheses.
-DIRECTION: all text is Arabic, right-to-left. Never start a sentence or a line with English letters and
-never write English sentences.
+TASK: Split the audio into topic segments. For each segment decide if it is RELEVANT (explanation,
+definition, example, exam hint, assignment) or SIDE-TALK (jokes, attendance, small talk, unrelated
+stories, logistics). Give every segment a short main heading ("title", 3 to 8 Arabic words). For RELEVANT
+segments also write "transcript". Also list the questions asked during the lecture, with their answers.
+TRANSCRIPT: a COMPLETE written record of everything the lecturer taught in that segment, in Modern
+Standard Arabic (fusha) only. You understand the dialect, but never write dialect words. Include ALL
+information, points, definitions, examples, numbers and exam hints; drop only filler and repetition.
+Organise it with Markdown:
+- A new concept or term: a definition line written as "**التعريف:** ...".
+- A difference or comparison between two or more things: a Markdown table (header row, separator row, rows).
+- Information with many points: a bullet list, every point on its own line starting with "- ", short but
+  complete.
+- Anything else: short paragraphs.
+Use "" as the transcript of side-talk segments.
+TERMS: every medical or technical term you hear must be written, in the transcript, titles and questions,
+exactly as (English term: Arabic meaning), for example (Cholecystitis: التهاب المرارة). English letters
+may appear ONLY inside such parentheses.
+DIRECTION: all text is Arabic, right-to-left. Never start a sentence, a line or a title with English
+letters and never write English sentences.
 CONSTRAINTS:
 - Use only what is said in the audio. Never invent facts.
-- Times are integer seconds from the start of the audio, start < end. Segments of roughly 2 to 8
-  minutes, at most 12 segments.
+- Times are integer seconds from the start of the audio, start < end. Segments of roughly 2 to 6
+  minutes, at most 8 segments.
 - If unsure, set "relevant" to true and lower "confidence". If the audio is noisy, do your best, lower
   "confidence" and never refuse.
 - Questions (at most 10): "time" is when the question starts, "end" is when its answer finishes,
   "text" is the question, "answer" is the answer given in the lecture, in Modern Standard Arabic
   (if no answer was given, write "لم تُذكر إجابة في التسجيل").
-FORMAT: return ONLY valid JSON, no extra text:
+FORMAT: return ONLY valid JSON, no extra text (use \\n for line breaks inside strings):
 {example}
 """
 EXAMPLE = (
-    '{"segments": [{"start": 0, "end": 60, "relevant": true, "confidence": 0.9, "summary": "...", '
+    '{"segments": [{"start": 0, "end": 60, "relevant": true, "confidence": 0.9, "title": "...", '
     '"transcript": "..."}],\n "questions": [{"time": 120, "end": 170, "text": "...", "answer": "..."}]}'
 )
 
@@ -120,23 +123,25 @@ def validate(data, max_seconds):
             if not isinstance(relevant, bool):
                 continue
             confidence = float(seg.get("confidence", 0.5))
-            summary = str(seg.get("summary", "")).strip()
+            summary = str(seg.get("summary", "") or "").strip()
             transcript = str(seg.get("transcript", "") or "").strip()
+            title = str(seg.get("title", "") or "").strip()
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
 
         if start < 0 or start >= max_seconds or end <= start:
             continue
         end = min(end, int(max_seconds))  # قصّ النهاية بدل حذف المقطع
-        if relevant and not summary:
+        if relevant and not (transcript or summary):
             continue
         clean.append({
             "start": start,
             "end": end,
             "relevant": relevant,
             "confidence": min(max(confidence, 0.0), 1.0),
+            "title": title or ("موضوع المحاضرة" if relevant else "حديث جانبي"),
             "summary": summary,
-            "transcript": transcript,
+            "transcript": transcript or summary,
         })
 
     if not clean:
@@ -274,11 +279,11 @@ def compress_audio(audio_bytes, suffix, log):
     return audio_bytes, suffix, False
 
 
-def split_audio(audio_bytes, duration, log):
+def split_audio(audio_bytes, duration, log, seg_s=CHUNK_S, force=False):
     """يقطع MP3 المضغوط إلى أجزاء متساوية (بلا إعادة ترميز فهو سريع). يعيد [(بايتات، إزاحة بالثواني، طول)]."""
     single = [(audio_bytes, 0, duration)]
     exe = ffmpeg_exe()
-    if not exe or not duration or duration <= CHUNK_S * 1.5:
+    if not exe or not duration or (not force and duration <= seg_s * 1.5):
         return single
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -286,7 +291,7 @@ def split_audio(audio_bytes, duration, log):
             with open(src, "wb") as f:
                 f.write(audio_bytes)
             subprocess.run(
-                [exe, "-y", "-v", "error", "-i", src, "-f", "segment", "-segment_time", str(CHUNK_S),
+                [exe, "-y", "-v", "error", "-i", src, "-f", "segment", "-segment_time", str(seg_s),
                  "-c", "copy", "-reset_timestamps", "1", os.path.join(tmp, "part_%03d.mp3")],
                 check=True, timeout=120, capture_output=True,
             )
@@ -295,8 +300,9 @@ def split_audio(audio_bytes, duration, log):
             for i, name in enumerate(names):
                 with open(os.path.join(tmp, name), "rb") as f:
                     data = f.read()
-                offset = i * CHUNK_S
-                parts.append((data, offset, max(1, min(CHUNK_S, int(duration) - offset))))
+                offset = i * seg_s
+                parts.append((data, offset, max(1, min(seg_s, int(duration) - offset))))
+        parts = [p for p in parts if p[2] >= 5] or parts  # نتجاهل ذيلاً أقصر من 5 ثوانٍ
         if len(parts) >= 2 and all(p[0] for p in parts):
             log(f"قُسّم الصوت إلى {len(parts)} أجزاء للتحليل المتوازي")
             return parts
@@ -305,7 +311,7 @@ def split_audio(audio_bytes, duration, log):
     return single
 
 
-def analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, suffix=".mp3"):
+def analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, suffix=".mp3", shift=0):
     """تحليل جزء واحد: محاولات متعددة مع تبديل النموذج وانتظار متزايد عند الضغط."""
     from google.genai import types
 
@@ -315,7 +321,7 @@ def analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, suffix=
     attempts = 0
     try:
         while attempts < MAX_ATTEMPTS and time.time() < deadline:
-            model = MODELS[attempts % len(MODELS)]
+            model = MODELS[(attempts + shift) % len(MODELS)]
             try:
                 response = client.models.generate_content(
                     model=model, contents=[prompt, audio_part], config=make_config(think)
@@ -335,7 +341,10 @@ def analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, suffix=
                     think = False  # النموذج لا يدعم الإعداد: أعد المحاولة بدونه
                     continue
                 attempts += 1
-                if is_temporary_api_error(error):
+                lowered = last_error.lower()
+                if "429" in lowered or "resource_exhausted" in lowered:
+                    time.sleep(8 + 4 * random.random())  # حد الاستخدام يُعاد ضبطه كل دقيقة
+                elif is_temporary_api_error(error):
                     time.sleep(min(2 * attempts, 8) + random.random())
         raise RuntimeError(last_error or "انتهت مهلة التحليل")
     finally:
@@ -348,7 +357,7 @@ def analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, suffix=
 
 def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=None,
             log_callback=None, progress_callback=None, **_ignored):
-    """يحلل التسجيل (أجزاء بالتوازي). يعيد {"status": "ok", ...} أو {"status": "error", ...}."""
+    """يحلل التسجيل: أجزاء بالتوازي، ثم يعيد الأجزاء الفاشلة مقسّمة إلى أصغر. يعيد dict بالحالة والنتائج."""
 
     def stage(name):
         if stage_callback:
@@ -365,26 +374,20 @@ def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=
     try:
         stage("preparing")
         audio_bytes, suffix, compressed = compress_audio(audio_bytes, suffix, log)
-        if compressed:
-            chunks = split_audio(audio_bytes, duration, log)
-        else:
-            chunks = [(audio_bytes, 0, duration)]
-        chunks = [(c[0], c[1], c[2], ".mp3" if compressed else suffix) for c in chunks]
+        chunks = split_audio(audio_bytes, duration, log) if compressed else [(audio_bytes, 0, duration)]
+        sfx = ".mp3" if compressed else suffix
         total = len(chunks)
 
         stage("analyzing")
         progress(0, total)
-        deadline = time.time() + JOB_DEADLINE_S
-        results, errors, done = {}, {}, 0
 
-        def run_chunk(i):
-            data, offset, length, chunk_suffix = chunks[i]
+        def analyze(data, length, tag, index, count, deadline, shift):
             note = ""
-            if total > 1:
+            if count > 1:
                 note = (
-                    f"\nNOTE: this audio is part {i + 1} of {total} of a longer lecture. Analyse only this part. "
-                    "Time stamps start at 0 at the beginning of this part. A topic may begin before or continue "
-                    "after this part; that is fine.\n"
+                    f"\\nNOTE: this audio is part {index + 1} of {count} of a longer lecture. Analyse only this "
+                    "part. Time stamps start at 0 at the beginning of this part. A topic may begin before or "
+                    "continue after this part; that is fine.\\n"
                 )
             prompt = PROMPT.format(
                 subject=subject.strip() or "unspecified",
@@ -392,45 +395,79 @@ def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=
                 example=EXAMPLE,
             ) + note
             max_seconds = (length if length else MAX_MINUTES * 60) + 5
-            tag = f"[{i + 1}/{total}]" if total > 1 else ""
-            return analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, chunk_suffix)
+            return analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, sfx, shift)
 
-        with ThreadPoolExecutor(max_workers=min(total, MAX_PARALLEL)) as pool:
-            futures = {pool.submit(run_chunk, i): i for i in range(total)}
-            for future in as_completed(futures):
-                i = futures[future]
-                try:
-                    results[i] = future.result()
-                except Exception as error:
-                    errors[i] = str(error)
-                done += 1
-                progress(done, total)
+        def run_pass(tasks, deadline, shift, on_done=None):
+            ok, err = {}, {}
+            with ThreadPoolExecutor(max_workers=min(len(tasks), MAX_PARALLEL)) as pool:
+                futures = {
+                    pool.submit(analyze, data, length, tag, idx, cnt, deadline, shift): key
+                    for key, (data, length, tag, idx, cnt) in tasks.items()
+                }
+                for future in as_completed(futures):
+                    key = futures[future]
+                    try:
+                        ok[key] = future.result()
+                    except Exception as error:
+                        err[key] = str(error)
+                    if on_done:
+                        on_done()
+            return ok, err
 
-        if not results:
-            detail = next(iter(errors.values()), "")
+        counter = {"done": 0}
+
+        def tick():
+            counter["done"] += 1
+            progress(counter["done"], total)
+
+        first = {
+            i: (c[0], c[2], f"[{i + 1}/{total}]" if total > 1 else "", i, total) for i, c in enumerate(chunks)
+        }
+        ok1, err1 = run_pass(first, time.time() + JOB_DEADLINE_S, 0, tick)
+
+        pieces = [(chunks[i][1], res) for i, res in ok1.items()]  # (إزاحة بالثواني، (مقاطع، أسئلة))
+        missing = []
+        last_error = next(iter(err1.values()), "")
+
+        if err1:
+            # إعادة المحاولة للأجزاء الفاشلة فقط: نقسم كل جزء إلى نصفين (رد أصغر وأسرع) بنموذج مختلف
+            log(f"إعادة تحليل {len(err1)} جزء بعد الفشل")
+            retry, offsets = {}, {}
+            for i in err1:
+                data, offset, length = chunks[i][0], chunks[i][1], chunks[i][2]
+                parts = [(data, 0, length)]
+                if compressed and length and length > 90:
+                    parts = split_audio(data, length, log, seg_s=int(length / 2) + 1, force=True)
+                for j, (pdata, poff, plen) in enumerate(parts):
+                    retry[(i, j)] = (pdata, plen, f"[{i + 1}.{j + 1}]", j, len(parts))
+                    offsets[(i, j)] = (offset + poff, offset + poff + int(plen or CHUNK_S))
+            ok2, err2 = run_pass(retry, time.time() + RETRY_DEADLINE_S, 1)
+            for key, res in ok2.items():
+                pieces.append((offsets[key][0], res))
+            for key in err2:
+                missing.append(offsets[key])
+                last_error = err2[key]
+        progress(total, total)
+
+        if not pieces:
             return {
                 "status": "error",
                 "message": "تعذّرت معالجة التسجيل حالياً. يرجى المحاولة بعد قليل.",
-                "detail": detail,
+                "detail": last_error,
             }
 
         segments, questions = [], []
-        for i in sorted(results):
-            offset = chunks[i][1]
-            segs, qs = results[i]
+        for offset, (segs, qs) in pieces:
             for seg in segs:
                 segments.append({**seg, "start": seg["start"] + offset, "end": seg["end"] + offset})
             for q in qs:
                 questions.append({**q, "time": q["time"] + offset, "end": q["end"] + offset})
-        missing = [
-            (chunks[i][1], chunks[i][1] + int(chunks[i][2] or CHUNK_S)) for i in sorted(errors)
-        ]
         stage("complete")
         return {
             "status": "ok",
             "segments": sorted(segments, key=lambda x: x["start"]),
             "questions": sorted(questions, key=lambda x: x["time"]),
-            "missing": missing,
+            "missing": sorted(missing),
         }
     except Exception as error:
         return {
@@ -456,9 +493,60 @@ def run_job(job, client):
     job["result"] = result
     job["status"] = "done" if result["status"] == "ok" else "error"
     job["finished"] = time.time()
+    save_job(job)
+
+
+JOB_DIR = Path(tempfile.gettempdir()) / "naqi_jobs"
+JOB_ID_RE = re.compile(r"[0-9a-f]{12}")
+
+
+def save_job(job, with_audio=False):
+    """يحفظ حالة المهمة على القرص: إن أُعيد تشغيل بايثون (لا الحاوية) تُستعاد النتيجة."""
+    try:
+        JOB_DIR.mkdir(parents=True, exist_ok=True)
+        if with_audio:
+            (JOB_DIR / f"{job['id']}.audio").write_bytes(job["audio"])
+        meta = {k: v for k, v in job.items() if k != "audio"}
+        tmp = JOB_DIR / f"{job['id']}.json.tmp"
+        tmp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(JOB_DIR / f"{job['id']}.json")
+    except Exception:
+        pass  # الحفظ تحسين اختياري ولا يجوز أن يوقف التطبيق
+
+
+def get_job(jobs, job_id):
+    """من الذاكرة أولاً، ثم من القرص (بعد إعادة تشغيل الخادم)."""
+    if not job_id or not JOB_ID_RE.fullmatch(str(job_id)):
+        return None
+    job = jobs.get(job_id)
+    if job is not None:
+        return job
+    try:
+        meta = json.loads((JOB_DIR / f"{job_id}.json").read_text(encoding="utf-8"))
+        meta["audio"] = (JOB_DIR / f"{job_id}.audio").read_bytes()
+    except Exception:
+        return None
+    if time.time() - meta.get("created", 0) > JOB_TTL_S:
+        return None
+    if meta.get("status") == "running":  # المعالجة كانت جارية فتوقفت مع إعادة التشغيل
+        meta["status"] = "error"
+        meta["result"] = {
+            "status": "error",
+            "message": "توقّفت المعالجة لأن الخادم أُعيد تشغيله أثناء التحليل. ارفع التسجيل من جديد.",
+            "detail": "server restarted while the job was running",
+            "subject": meta.get("subject", ""),
+        }
+    jobs[job_id] = meta
+    return meta
 
 
 def purge_jobs(jobs):
+    try:
+        for path in JOB_DIR.glob("*"):
+            if time.time() - path.stat().st_mtime > JOB_TTL_S:
+                path.unlink(missing_ok=True)
+    except Exception:
+        pass
     now = time.time()
     for jid in [j for j, v in jobs.items() if now - v["created"] > JOB_TTL_S]:
         jobs.pop(jid, None)
@@ -477,6 +565,7 @@ def start_job(jobs, client, audio_bytes, name, suffix, subject, duration, with_t
         "created": time.time(), "result": None,
     }
     jobs[job_id] = job
+    save_job(job, with_audio=True)
     threading.Thread(target=run_job, args=(job, client), daemon=True).start()
     return job_id
 
@@ -977,20 +1066,18 @@ def show_results(job_id):
     for item in segments:
         if not (item["relevant"] or show_all):
             continue
-        label = "مهم" if item["relevant"] else "جانبي"
         with st.expander(
-            f"{'💧' if item['relevant'] else '◦'} {label}  |  {fmt(item['start'])} – {fmt(item['end'])}",
+            f"{'💧' if item['relevant'] else '◦'} {item['title']}  |  {fmt(item['start'])} – {fmt(item['end'])}",
             expanded=item["relevant"],
         ):
-            st.markdown(rich(item["summary"]) or "لا يوجد ملخص لهذا المقطع.", unsafe_allow_html=True)
-            if item.get("transcript"):
-                st.markdown('<div class="tx-title">📝 التفريغ النصي</div>', unsafe_allow_html=True)
-                st.markdown(f'<div class="tx-box">{rich(item["transcript"])}</div>', unsafe_allow_html=True)
-            st.caption(f"درجة الثقة: {item['confidence']:.0%}")
             if st.button("▶ استمع من هنا", key=f"play_{item['start']}"):
                 st.session_state["play_key"] = item["start"]
             if st.session_state.get("play_key") == item["start"]:
                 play_segment(job, item["start"])
+            if item.get("transcript"):
+                st.markdown('<div class="tx-title">📝 التفريغ النصي</div>', unsafe_allow_html=True)
+                st.markdown(rich(item["transcript"]), unsafe_allow_html=True)
+            st.caption(f"درجة الثقة: {item['confidence']:.0%}")
 
     st.markdown('<div class="section-title">❓ الأسئلة المطروحة في المحاضرة</div>', unsafe_allow_html=True)
     questions = result.get("questions", [])
@@ -1046,11 +1133,33 @@ def job_store():
 client = get_client(api_key)
 JOBS = job_store()
 
-job_id = st.query_params.get("job")
-job = JOBS.get(job_id) if job_id else None
-if job_id and job is None:
+def set_job_cookie(value):
+    """يحفظ رقم المهمة في كوكي المتصفح (بدل الاعتماد على الرابط وحده) فتبقى النتيجة بعد التحديث."""
+    age = 7200 if value else 0
+    try:
+        st.components.v1.html(
+            "<script>try{window.parent.document.cookie='naqi_job=" + (value or "")
+            + f"; max-age={age}; path=/; SameSite=Lax';" + "}catch(e){}</script>",
+            height=0,
+        )
+    except Exception:
+        pass
+
+
+try:
+    cookie_id = st.context.cookies.get("naqi_job")
+except Exception:
+    cookie_id = None
+url_id = st.query_params.get("job")
+job_id = url_id or cookie_id
+job = get_job(JOBS, job_id)
+if url_id and job is None:
     st.warning("هذه النتيجة لم تعد محفوظة (تُحذف بعد ساعتين أو عند إعادة تشغيل الخدمة). ارفع التسجيل من جديد.")
     del st.query_params["job"]
+if job is None and cookie_id:
+    set_job_cookie(None)  # كوكي قديم لنتيجة لم تعد موجودة
+elif job is not None and cookie_id != job["id"]:
+    set_job_cookie(job["id"])
 busy = bool(job and job["status"] == "running")
 
 with st.container(key="upload_card"):
@@ -1099,6 +1208,7 @@ if run_analysis and ready:
         JOBS, client, audio_file.getvalue(), audio_file.name, suffix, subject, info["duration"]
     )
     st.query_params["job"] = job_id  # الرقم في الرابط يعيد النتيجة بعد التحديث
+    set_job_cookie(job_id)
     job = JOBS[job_id]
 
 if job:
