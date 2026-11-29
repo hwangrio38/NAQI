@@ -4,13 +4,15 @@ import html
 import json
 import math
 import os
+import random
+import re
 import tempfile
 import shutil
 import subprocess
 import threading
 import time
 import uuid
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import streamlit as st
@@ -23,8 +25,11 @@ MODELS = [m for i, m in enumerate([MODEL, FALLBACK_MODEL, FALLBACK_MODEL_2]) if 
 MAX_MB = 25
 MAX_MINUTES = 60
 MAX_RETRIES = 7
-TIMEOUT_MS = 150_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
-JOB_DEADLINE_S = 480     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
+TIMEOUT_MS = 120_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
+JOB_DEADLINE_S = 360     # أقصى انتظار كلي قبل إظهار الخطأ (ليس الزمن المعتاد)
+CHUNK_S = 480            # طول كل جزء يُحلَّل بالتوازي (8 دقائق)
+MAX_PARALLEL = 6         # أقصى عدد أجزاء تُرسل معاً
+MAX_ATTEMPTS = 5         # محاولات كل جزء قبل اعتباره فاشلاً     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
 JOB_TTL_S = 2 * 3600     # مدة بقاء النتيجة في ذاكرة الخادم
 MAX_JOBS = 6
 INLINE_LIMIT_MB = 18     # أقل من هذا الحجم يُرسل مباشرة بلا خطوة رفع منفصلة (أسرع)
@@ -35,41 +40,41 @@ MIME = {
 FORMATS_TEXT = "MP3 · WAV · M4A · AAC · OGG · OPUS · FLAC"
 
 PROMPT = """
-ROLE: You are a teaching assistant for Arabic-speaking university students.
-CONTEXT: The audio is a university lecture recorded by a student. The lecturer speaks
-an Arabic dialect, often mixed with English terms. Subject: "{subject}".
-Audio length: {length}.
-TASK: Split the lecture into topic segments. For each segment decide if it is
-RELEVANT to the subject (explanation, definition, example, exam hint, assignment)
-or SIDE-TALK (jokes, attendance, small talk, unrelated stories, logistics noise).
-Then write a short Arabic summary only for relevant segments.
+ROLE: You are an expert teaching assistant for Arabic-speaking university students.
+CONTEXT: The audio is a university lecture recorded by a student. The lecturer speaks an Arabic
+dialect, often mixed with English terms. Subject: "{subject}". Audio length: {length}.
+TASK: Split the lecture into topic segments. For each segment decide if it is RELEVANT
+(explanation, definition, example, exam hint, assignment) or SIDE-TALK (jokes, attendance, small talk,
+unrelated stories, logistics). For RELEVANT segments write a structured Arabic summary and the
+transcript. Also list the questions asked during the lecture, with their answers.
+SUMMARY STYLE: understand the dialect, but write the summary ONLY in Modern Standard Arabic (fusha),
+never in dialect. Pick the form that fits each segment:
+- A new concept is introduced: a short definition, written as "**التعريف:** ...".
+- Differences or a comparison between things: a Markdown table.
+- Several separate pieces of information: bullet points, each line starting with "- ".
+Be concise (at most about 80 words per segment).
+TRANSCRIPT: for each RELEVANT segment, the words spoken in that segment as the lecturer said them
+(dialect is fine), without filler sounds, in short paragraphs separated by \\n. Use "" for side-talk.
+TERMS: every medical or technical term you hear must be written, in the summary, the transcript and the
+questions, exactly as (English term: Arabic meaning), for example (Cholecystitis: التهاب المرارة).
+English letters may appear ONLY inside such parentheses.
+DIRECTION: all text is Arabic, right-to-left. Never start a sentence or a line with English letters and
+never write English sentences.
 CONSTRAINTS:
-{tx_rule}
-- Aim for segments of roughly 2 to 8 minutes, at most 12 segments.
 - Use only what is said in the audio. Never invent facts.
-- Times are integer seconds from the start of the audio. start < end.
-- Summary: ONE short Arabic sentence (max 25 words), plain Modern Standard Arabic.
-- If you are unsure, set "relevant" to true and lower "confidence".
-- Keep English technical terms in English letters (e.g. Machine Learning).
-- If the audio is noisy, still do your best and lower "confidence". Never refuse.
-- Also list questions asked to the class (max 10) with their time, each under 20 words.
+- Times are integer seconds from the start of the audio, start < end. Segments of roughly 2 to 8
+  minutes, at most 12 segments.
+- If unsure, set "relevant" to true and lower "confidence". If the audio is noisy, do your best, lower
+  "confidence" and never refuse.
+- Questions (at most 10): "time" is when the question starts, "end" is when its answer finishes,
+  "text" is the question, "answer" is the answer given in the lecture, in Modern Standard Arabic
+  (if no answer was given, write "لم تُذكر إجابة في التسجيل").
 FORMAT: return ONLY valid JSON, no extra text:
 {example}
 """
-
-TX_RULE_ON = (
-    '- For every RELEVANT segment add "transcript": the words spoken in that segment, written as spoken '
-    "(keep the lecturer's dialect wording, English terms in English letters), without filler sounds, "
-    'split into short paragraphs with \\n. Use "" for side-talk segments.'
-)
-TX_RULE_OFF = "- Do NOT transcribe the lecture. Return only segments, short summaries and questions."
-EXAMPLE_ON = (
-    '{"segments": [{"start": 0, "end": 60, "relevant": true, "confidence": 0.9, "summary": "...", "transcript": "..."}],\n'
-    ' "questions": [{"time": 120, "text": "..."}]}'
-)
-EXAMPLE_OFF = (
-    '{"segments": [{"start": 0, "end": 60, "relevant": true, "confidence": 0.9, "summary": "..."}],\n'
-    ' "questions": [{"time": 120, "text": "..."}]}'
+EXAMPLE = (
+    '{"segments": [{"start": 0, "end": 60, "relevant": true, "confidence": 0.9, "summary": "...", '
+    '"transcript": "..."}],\n "questions": [{"time": 120, "end": 170, "text": "...", "answer": "..."}]}'
 )
 
 
@@ -144,10 +149,15 @@ def validate(data, max_seconds):
             try:
                 stamp = int(q["time"])
                 question = str(q["text"]).strip()
-            except (KeyError, TypeError, ValueError):
+                answer = str(q.get("answer", "") or "").strip()
+                end = int(q.get("end", stamp + 60))
+            except (KeyError, TypeError, ValueError, AttributeError):
                 continue
+            if end <= stamp:
+                end = stamp + 60
+            end = min(end, int(max_seconds))
             if 0 <= stamp <= max_seconds and question:
-                questions.append({"time": stamp, "text": question})
+                questions.append({"time": stamp, "end": end, "text": question, "answer": answer})
 
     return sorted(clean, key=lambda x: x["start"]), sorted(
         questions, key=lambda x: x["time"]
@@ -223,22 +233,27 @@ def estimate_seconds(duration, with_tx=True):
     return min(300.0, max(20.0, base))
 
 
+def ffmpeg_exe():
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
 def compress_audio(audio_bytes, suffix, log):
     """يضغط الصوت إلى أحادي 16kHz بجودة كافية للكلام: يصغر الملف 5-10 أضعاف فيُرسل أسرع.
-    لا يؤثر على التوقيتات، وإن لم تتوفر أداة الضغط يُستخدم الملف الأصلي."""
+    يعيد (البايتات، الامتداد، هل ضُغط). لا يؤثر على التوقيتات."""
     if len(audio_bytes) < 2 * 1024 * 1024:
-        return audio_bytes, suffix
-    exe = shutil.which("ffmpeg")
-    if not exe:
-        try:
-            import imageio_ffmpeg
-
-            exe = imageio_ffmpeg.get_ffmpeg_exe()
-        except Exception:
-            exe = None
+        return audio_bytes, suffix, False
+    exe = ffmpeg_exe()
     if not exe:
         log("ffmpeg غير متوفر: أُرسل الملف الأصلي")
-        return audio_bytes, suffix
+        return audio_bytes, suffix, False
     try:
         with tempfile.TemporaryDirectory() as tmp:
             src = os.path.join(tmp, "in" + suffix)
@@ -253,16 +268,87 @@ def compress_audio(audio_bytes, suffix, log):
                 out = f.read()
         if 0 < len(out) < len(audio_bytes):
             log(f"ضُغط الملف من {len(audio_bytes) / 1048576:.1f} إلى {len(out) / 1048576:.1f} MB")
-            return out, ".mp3"
+            return out, ".mp3", True
     except Exception as error:
         log(f"تعذّر الضغط: {str(error)[:120]}")
-    return audio_bytes, suffix
+    return audio_bytes, suffix, False
 
 
-def process(client, audio_bytes, suffix, subject, duration=None,
-            stage_callback=None, log_callback=None, with_tx=True):
-    """يحلل التسجيل. يعيد {"status": "ok", ...} أو {"status": "error", ...}."""
-    uploaded = None
+def split_audio(audio_bytes, duration, log):
+    """يقطع MP3 المضغوط إلى أجزاء متساوية (بلا إعادة ترميز فهو سريع). يعيد [(بايتات، إزاحة بالثواني، طول)]."""
+    single = [(audio_bytes, 0, duration)]
+    exe = ffmpeg_exe()
+    if not exe or not duration or duration <= CHUNK_S * 1.5:
+        return single
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "in.mp3")
+            with open(src, "wb") as f:
+                f.write(audio_bytes)
+            subprocess.run(
+                [exe, "-y", "-v", "error", "-i", src, "-f", "segment", "-segment_time", str(CHUNK_S),
+                 "-c", "copy", "-reset_timestamps", "1", os.path.join(tmp, "part_%03d.mp3")],
+                check=True, timeout=120, capture_output=True,
+            )
+            names = sorted(n for n in os.listdir(tmp) if n.startswith("part_"))
+            parts = []
+            for i, name in enumerate(names):
+                with open(os.path.join(tmp, name), "rb") as f:
+                    data = f.read()
+                offset = i * CHUNK_S
+                parts.append((data, offset, max(1, min(CHUNK_S, int(duration) - offset))))
+        if len(parts) >= 2 and all(p[0] for p in parts):
+            log(f"قُسّم الصوت إلى {len(parts)} أجزاء للتحليل المتوازي")
+            return parts
+    except Exception as error:
+        log(f"تعذّر التقسيم: {str(error)[:120]}")
+    return single
+
+
+def analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, suffix=".mp3"):
+    """تحليل جزء واحد: محاولات متعددة مع تبديل النموذج وانتظار متزايد عند الضغط."""
+    from google.genai import types
+
+    audio_part, uploaded = build_audio_part(client, data, suffix)
+    think = hasattr(types, "ThinkingConfig")
+    last_error = ""
+    attempts = 0
+    try:
+        while attempts < MAX_ATTEMPTS and time.time() < deadline:
+            model = MODELS[attempts % len(MODELS)]
+            try:
+                response = client.models.generate_content(
+                    model=model, contents=[prompt, audio_part], config=make_config(think)
+                )
+                text = response.text
+                if not text:
+                    try:
+                        reason = response.candidates[0].finish_reason
+                    except Exception:
+                        reason = "unknown"
+                    raise ValueError(f"رد فارغ من النموذج (finish_reason={reason})")
+                return validate(parse_json(text), max_seconds)
+            except Exception as error:
+                last_error = str(error)
+                log(f"{tag} {model}: {last_error[:140]}")
+                if think and "thinking" in last_error.lower():
+                    think = False  # النموذج لا يدعم الإعداد: أعد المحاولة بدونه
+                    continue
+                attempts += 1
+                if is_temporary_api_error(error):
+                    time.sleep(min(2 * attempts, 8) + random.random())
+        raise RuntimeError(last_error or "انتهت مهلة التحليل")
+    finally:
+        if uploaded is not None:
+            try:
+                client.files.delete(name=uploaded.name)
+            except Exception:
+                pass
+
+
+def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=None,
+            log_callback=None, progress_callback=None, **_ignored):
+    """يحلل التسجيل (أجزاء بالتوازي). يعيد {"status": "ok", ...} أو {"status": "error", ...}."""
 
     def stage(name):
         if stage_callback:
@@ -272,92 +358,79 @@ def process(client, audio_bytes, suffix, subject, duration=None,
         if log_callback:
             log_callback(message)
 
+    def progress(done, total):
+        if progress_callback:
+            progress_callback(done, total)
+
     try:
         stage("preparing")
-        audio_bytes, suffix = compress_audio(audio_bytes, suffix, log)
-        audio_part, uploaded = build_audio_part(client, audio_bytes, suffix)
+        audio_bytes, suffix, compressed = compress_audio(audio_bytes, suffix, log)
+        if compressed:
+            chunks = split_audio(audio_bytes, duration, log)
+        else:
+            chunks = [(audio_bytes, 0, duration)]
+        chunks = [(c[0], c[1], c[2], ".mp3" if compressed else suffix) for c in chunks]
+        total = len(chunks)
 
         stage("analyzing")
-        length = f"{int(duration)} seconds" if duration else "unknown"
-        prompt = PROMPT.format(
-            subject=subject.strip() or "unspecified", length=length,
-            tx_rule=TX_RULE_ON if with_tx else TX_RULE_OFF,
-            example=EXAMPLE_ON if with_tx else EXAMPLE_OFF,
-        )
-        hedge_s = min(120.0, max(25.0, estimate_seconds(duration, with_tx) * 0.8))
-        max_seconds = (duration if duration else MAX_MINUTES * 60) + 5
+        progress(0, total)
+        deadline = time.time() + JOB_DEADLINE_S
+        results, errors, done = {}, {}, 0
 
-        from google.genai import types
+        def run_chunk(i):
+            data, offset, length, chunk_suffix = chunks[i]
+            note = ""
+            if total > 1:
+                note = (
+                    f"\nNOTE: this audio is part {i + 1} of {total} of a longer lecture. Analyse only this part. "
+                    "Time stamps start at 0 at the beginning of this part. A topic may begin before or continue "
+                    "after this part; that is fine.\n"
+                )
+            prompt = PROMPT.format(
+                subject=subject.strip() or "unspecified",
+                length=f"{int(length)} seconds" if length else "unknown",
+                example=EXAMPLE,
+            ) + note
+            max_seconds = (length if length else MAX_MINUTES * 60) + 5
+            tag = f"[{i + 1}/{total}]" if total > 1 else ""
+            return analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, chunk_suffix)
 
-        low_thinking = hasattr(types, "ThinkingConfig")
-
-        def attempt(model):
-            think = low_thinking
-            while True:
+        with ThreadPoolExecutor(max_workers=min(total, MAX_PARALLEL)) as pool:
+            futures = {pool.submit(run_chunk, i): i for i in range(total)}
+            for future in as_completed(futures):
+                i = futures[future]
                 try:
-                    response = client.models.generate_content(
-                        model=model,
-                        contents=[prompt, audio_part],
-                        config=make_config(think),
-                    )
-                    text = response.text
-                    if not text:
-                        try:
-                            reason = response.candidates[0].finish_reason
-                        except Exception:
-                            reason = "unknown"
-                        raise ValueError(f"رد فارغ من النموذج (finish_reason={reason})")
-                    return validate(parse_json(text), max_seconds)
+                    results[i] = future.result()
                 except Exception as error:
-                    if think and "thinking" in str(error).lower():
-                        think = False  # النموذج لا يدعم الإعداد: أعد المحاولة بدونه
-                        continue
-                    raise
+                    errors[i] = str(error)
+                done += 1
+                progress(done, total)
 
-        last_error = ""
-        started = time.time()
-        launched = 0
-        pending = {}
-        pool = ThreadPoolExecutor(max_workers=len(MODELS))
+        if not results:
+            detail = next(iter(errors.values()), "")
+            return {
+                "status": "error",
+                "message": "تعذّرت معالجة التسجيل حالياً. يرجى المحاولة بعد قليل.",
+                "detail": detail,
+            }
 
-        def launch():
-            nonlocal launched
-            model = MODELS[launched % len(MODELS)]
-            launched += 1
-            pending[pool.submit(attempt, model)] = model
-            log(f"إرسال الطلب إلى {model}")
-
-        launch()
-        try:
-            while True:
-                finished, _ = wait(list(pending), timeout=hedge_s, return_when=FIRST_COMPLETED)
-                for fut in finished:
-                    model = pending.pop(fut)
-                    try:
-                        segments, questions = fut.result()
-                        stage("complete")
-                        return {"status": "ok", "segments": segments, "questions": questions}
-                    except Exception as error:
-                        last_error = str(error)
-                        log(f"{model}: {last_error[:160]}")
-                if time.time() - started > JOB_DEADLINE_S:
-                    break
-                can_launch = launched <= MAX_RETRIES and len(pending) < len(MODELS)
-                if not finished and can_launch:
-                    launch()  # الرد تأخر: جرّب نموذجاً ثانياً بالتوازي وخذ الأسرع
-                elif finished and not pending:
-                    if launched > MAX_RETRIES:
-                        break
-                    if is_temporary_api_error(last_error):
-                        time.sleep(1.5)
-                    launch()
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
-
+        segments, questions = [], []
+        for i in sorted(results):
+            offset = chunks[i][1]
+            segs, qs = results[i]
+            for seg in segs:
+                segments.append({**seg, "start": seg["start"] + offset, "end": seg["end"] + offset})
+            for q in qs:
+                questions.append({**q, "time": q["time"] + offset, "end": q["end"] + offset})
+        missing = [
+            (chunks[i][1], chunks[i][1] + int(chunks[i][2] or CHUNK_S)) for i in sorted(errors)
+        ]
+        stage("complete")
         return {
-            "status": "error",
-            "message": "تعذّرت معالجة التسجيل حالياً. يرجى المحاولة بعد قليل.",
-            "detail": last_error,
+            "status": "ok",
+            "segments": sorted(segments, key=lambda x: x["start"]),
+            "questions": sorted(questions, key=lambda x: x["time"]),
+            "missing": missing,
         }
     except Exception as error:
         return {
@@ -365,12 +438,6 @@ def process(client, audio_bytes, suffix, subject, duration=None,
             "message": "تعذّر تجهيز الملف أو الاتصال بخدمة التحليل.",
             "detail": str(error),
         }
-    finally:
-        if uploaded is not None:
-            try:
-                client.files.delete(name=uploaded.name)
-            except Exception:
-                pass
 
 
 # ---------------- المهام الخلفية (تبقى بعد تحديث الصفحة) ----------------
@@ -379,7 +446,8 @@ def run_job(job, client):
     try:
         result = process(
             client, job["audio"], job["suffix"], job["subject"], job["duration"],
-            with_tx=job.get("with_tx", True), stage_callback=lambda s: job.update(stage=s),
+            stage_callback=lambda s: job.update(stage=s),
+            progress_callback=lambda d, t: job.update(chunks_done=d, chunks_total=t),
             log_callback=lambda m: job["log"].append(m),
         )
     except Exception as error:
@@ -563,7 +631,11 @@ html, body, [class*="css"], .stApp, button, input, textarea { font-family: 'Taja
 a[href*="streamlit.io"], button[title="View fullscreen"] { display: none !important; }
 .block-container { max-width: 860px; padding: 1rem 1rem 3rem; animation: nq-in .7s ease both; }
 @keyframes nq-in { from { opacity: 0; transform: translateY(14px); } }
-.stMarkdown p, .stMarkdown li { unicode-bidi: plaintext; }
+.stMarkdown p, .stMarkdown li, .stMarkdown td, .stMarkdown th { direction: rtl; text-align: right; unicode-bidi: isolate; }
+.stMarkdown table { border-collapse: collapse; width: 100%; margin: .4rem 0; }
+.stMarkdown th, .stMarkdown td { border: 1px solid rgba(120,170,255,.4); padding: .4rem .7rem; }
+.stMarkdown th { background: rgba(79,216,255,.14); color: #fff; }
+bdi { unicode-bidi: isolate; }
 .eq { transform-box: fill-box; transform-origin: center; animation: nq-eq 1.8s ease-in-out infinite; }
 @keyframes nq-eq { 50% { transform: scaleY(.7); } }
 
@@ -670,11 +742,11 @@ div[data-testid="InputInstructions"] { position: absolute !important; left: 10px
 [data-testid="stExpander"] summary svg { color: #fff !important; fill: #fff !important; }
 [data-testid="stExpander"] [data-testid="stExpanderDetails"] { background: transparent !important; color: #e6efff; }
 .tx-title { color: #8fdcff; font-weight: 800; margin: .8rem 0 .3rem; font-size: .95rem; }
-.tx-box { white-space: pre-wrap; unicode-bidi: plaintext; background: rgba(255,255,255,.06); border-radius: 12px;
+.tx-box { white-space: pre-wrap; direction: rtl; text-align: right; unicode-bidi: isolate; background: rgba(255,255,255,.06); border-radius: 12px;
   border-right: 3px solid #4fd8ff; padding: .8rem 1rem; color: #e6efff; line-height: 1.9; font-size: .95rem; }
 div[data-testid="stCheckbox"] p { color: #dbe7ff; }
 .q-row { background: rgba(255,255,255,.06); border-radius: 16px; padding: .65rem 1rem; margin: .4rem 0;
-  border: 1px solid rgba(120,170,255,.28); color: #e6efff; unicode-bidi: plaintext; }
+  border: 1px solid rgba(120,170,255,.28); color: #e6efff; direction: rtl; unicode-bidi: isolate; }
 .q-time { color: #6fe0ff; font-weight: 800; margin-left: .7rem; }
 @media (max-width: 520px) {
   .tstep { width: 92px; font-size: .74rem; } .tcirc { width: 54px; height: 54px; } .cn { margin-top: 27px; }
@@ -739,16 +811,20 @@ FOOTER = ""
 
 
 def job_percent(job):
-    """نسبة تقديرية (Gemini لا يُرجع تقدماً حقيقياً): بداية سريعة ثم زحف ناعم لا يتوقف عند 90."""
+    """نسبة تقديرية: تتقدم مع الزمن وتقفز عند اكتمال كل جزء. لا تتجمد عند 90."""
     if job["status"] != "running":
         return 100
     elapsed = time.time() - job["created"]
     if job["stage"] == "preparing":
         return min(10, int(elapsed * 3))
-    expected = estimate_seconds(job.get("duration"), job.get("with_tx", True))
-    fast = 70 * (1 - math.exp(-2.2 * elapsed / expected))
-    crawl = 19 * (1 - math.exp(-max(0.0, elapsed - expected) / (3 * expected)))
-    return min(99, int(10 + fast + crawl))
+    total = job.get("chunks_total") or 1
+    done = job.get("chunks_done") or 0
+    chunk_len = min(job.get("duration") or CHUNK_S, CHUNK_S)
+    expected = estimate_seconds(chunk_len, True)
+    by_time = 10 + 80 * (1 - math.exp(-elapsed / expected))
+    by_done = 10 + 85 * done / total
+    crawl = 9 * (1 - math.exp(-max(0.0, elapsed - 2 * expected) / (3 * expected)))
+    return min(99, int(max(by_done, by_time) + crawl))
 
 
 def fill_drop(percent):
@@ -815,6 +891,27 @@ def current_file_info(audio_file):
     return info
 
 
+TERM_RE = re.compile(r"\(([A-Za-z][^()\n]*)\)")
+
+
+def rich(text):
+    """يهرّب HTML ثم يعزل كل مصطلح (English: عربي) داخل bdi فلا يختلط اتجاه الكلام."""
+    safe = html.escape(text or "", quote=False)
+    return TERM_RE.sub(lambda m: f'<bdi dir="rtl">({m.group(1)})</bdi>', safe)
+
+
+def play_clip(job, start, end=None):
+    """تشغيل مقطع محدد (من start إلى end) من الصوت الأصلي."""
+    kwargs = {"format": job["mime"], "start_time": int(start)}
+    if end:
+        kwargs["end_time"] = int(end)
+    try:
+        st.audio(job["audio"], autoplay=True, **kwargs)
+    except TypeError:
+        kwargs.pop("end_time", None)
+        st.audio(job["audio"], **kwargs)
+
+
 def play_segment(job, start):
     try:
         st.audio(job["audio"], format=job["mime"], start_time=int(start), autoplay=True)
@@ -872,6 +969,9 @@ def show_results(job_id):
     if sum(s["confidence"] for s in segments) / len(segments) < 0.6:
         st.warning("درجة الثقة منخفضة (جودة الصوت أو وضوح الكلام)؛ راجع المقاطع قبل الاعتماد عليها.")
 
+    if result.get("missing"):
+        ranges = "، ".join(f"{fmt(a)}–{fmt(b)}" for a, b in result["missing"])
+        st.warning(f"تعذّر تحليل الأجزاء التالية بسبب ضغط الخدمة: {ranges}. أعد رفع التسجيل لتحليلها.")
     with st.container(key="side_box"):
         show_all = st.toggle("اعرض المقاطع الجانبية أيضاً", value=False, key="show_side")
     for item in segments:
@@ -882,10 +982,10 @@ def show_results(job_id):
             f"{'💧' if item['relevant'] else '◦'} {label}  |  {fmt(item['start'])} – {fmt(item['end'])}",
             expanded=item["relevant"],
         ):
-            st.write(item["summary"] or "لا يوجد ملخص لهذا المقطع.")
+            st.markdown(rich(item["summary"]) or "لا يوجد ملخص لهذا المقطع.", unsafe_allow_html=True)
             if item.get("transcript"):
                 st.markdown('<div class="tx-title">📝 التفريغ النصي</div>', unsafe_allow_html=True)
-                st.markdown(f'<div class="tx-box">{html.escape(item["transcript"])}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="tx-box">{rich(item["transcript"])}</div>', unsafe_allow_html=True)
             st.caption(f"درجة الثقة: {item['confidence']:.0%}")
             if st.button("▶ استمع من هنا", key=f"play_{item['start']}"):
                 st.session_state["play_key"] = item["start"]
@@ -896,11 +996,18 @@ def show_results(job_id):
     questions = result.get("questions", [])
     if not questions:
         st.write("لم تُرصد أسئلة في هذا التسجيل.")
-    for q in questions:
+    for i, q in enumerate(questions):
         st.markdown(
-            f'<div class="q-row"><span class="q-time">{fmt(q["time"])}</span>{html.escape(q["text"])}</div>',
+            f'<div class="q-row"><span class="q-time">{fmt(q["time"])}</span><b>{rich(q["text"])}</b></div>',
             unsafe_allow_html=True,
         )
+        if q.get("answer"):
+            st.markdown('<div class="tx-title">💡 الإجابة</div>', unsafe_allow_html=True)
+            st.markdown(rich(q["answer"]), unsafe_allow_html=True)
+        if st.button("▶ استمع للسؤال وإجابته", key=f"playq_{i}"):
+            st.session_state["play_q"] = i
+        if st.session_state.get("play_q") == i:
+            play_clip(job, q["time"], q["end"])
 
 
 # ---------------- الصفحة ----------------
@@ -955,7 +1062,6 @@ with st.container(key="upload_card"):
 subject = st.text_input(
     "اسم المادة (اختياري)", placeholder="مثال: مقدمة في الذكاء الاصطناعي"
 )
-with_tx = st.checkbox("إضافة التفريغ النصي لكل مقطع (أبطأ قليلاً)", value=True, key="with_tx")
 
 ready = False
 info = None
@@ -990,7 +1096,7 @@ run_analysis = st.button(
 if run_analysis and ready:
     st.session_state.pop("play_key", None)
     job_id = start_job(
-        JOBS, client, audio_file.getvalue(), audio_file.name, suffix, subject, info["duration"], with_tx
+        JOBS, client, audio_file.getvalue(), audio_file.name, suffix, subject, info["duration"]
     )
     st.query_params["job"] = job_id  # الرقم في الرابط يعيد النتيجة بعد التحديث
     job = JOBS[job_id]
