@@ -1,3 +1,4 @@
 streamlit>=1.40
 google-genai
 mutagen
+imageio-ffmpeg
