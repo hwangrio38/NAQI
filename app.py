@@ -5,6 +5,8 @@ import json
 import math
 import os
 import tempfile
+import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -21,9 +23,8 @@ MODELS = [m for i, m in enumerate([MODEL, FALLBACK_MODEL, FALLBACK_MODEL_2]) if 
 MAX_MB = 25
 MAX_MINUTES = 60
 MAX_RETRIES = 7
-TIMEOUT_MS = 100_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
-JOB_DEADLINE_S = 300
-HEDGE_S = 12            # إن لم يصل رد خلال هذه المدة نرسل لنموذج ثانٍ بالتوازي     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
+TIMEOUT_MS = 150_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
+JOB_DEADLINE_S = 480     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
 JOB_TTL_S = 2 * 3600     # مدة بقاء النتيجة في ذاكرة الخادم
 MAX_JOBS = 6
 INLINE_LIMIT_MB = 18     # أقل من هذا الحجم يُرسل مباشرة بلا خطوة رفع منفصلة (أسرع)
@@ -43,7 +44,7 @@ RELEVANT to the subject (explanation, definition, example, exam hint, assignment
 or SIDE-TALK (jokes, attendance, small talk, unrelated stories, logistics noise).
 Then write a short Arabic summary only for relevant segments.
 CONSTRAINTS:
-- Do NOT transcribe the whole lecture. Return only segments, short summaries and questions.
+{tx_rule}
 - Aim for segments of roughly 2 to 8 minutes, at most 12 segments.
 - Use only what is said in the audio. Never invent facts.
 - Times are integer seconds from the start of the audio. start < end.
@@ -53,9 +54,23 @@ CONSTRAINTS:
 - If the audio is noisy, still do your best and lower "confidence". Never refuse.
 - Also list questions asked to the class (max 10) with their time, each under 20 words.
 FORMAT: return ONLY valid JSON, no extra text:
-{{"segments": [{{"start": 0, "end": 60, "relevant": true, "confidence": 0.9, "summary": "..."}}],
- "questions": [{{"time": 120, "text": "..."}}]}}
+{example}
 """
+
+TX_RULE_ON = (
+    '- For every RELEVANT segment add "transcript": the words spoken in that segment, written as spoken '
+    "(keep the lecturer's dialect wording, English terms in English letters), without filler sounds, "
+    'split into short paragraphs with \\n. Use "" for side-talk segments.'
+)
+TX_RULE_OFF = "- Do NOT transcribe the lecture. Return only segments, short summaries and questions."
+EXAMPLE_ON = (
+    '{"segments": [{"start": 0, "end": 60, "relevant": true, "confidence": 0.9, "summary": "...", "transcript": "..."}],\n'
+    ' "questions": [{"time": 120, "text": "..."}]}'
+)
+EXAMPLE_OFF = (
+    '{"segments": [{"start": 0, "end": 60, "relevant": true, "confidence": 0.9, "summary": "..."}],\n'
+    ' "questions": [{"time": 120, "text": "..."}]}'
+)
 
 
 # ---------------- أدوات مساعدة ----------------
@@ -101,6 +116,7 @@ def validate(data, max_seconds):
                 continue
             confidence = float(seg.get("confidence", 0.5))
             summary = str(seg.get("summary", "")).strip()
+            transcript = str(seg.get("transcript", "") or "").strip()
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
 
@@ -115,6 +131,7 @@ def validate(data, max_seconds):
             "relevant": relevant,
             "confidence": min(max(confidence, 0.0), 1.0),
             "summary": summary,
+            "transcript": transcript,
         })
 
     if not clean:
@@ -198,8 +215,52 @@ def build_audio_part(client, audio_bytes, suffix):
             os.remove(path)
 
 
+def estimate_seconds(duration, with_tx=True):
+    """تقدير زمن التحليل (يُستخدم للنسبة المئوية ولتوقيت إرسال نموذج احتياطي)."""
+    base = 15 + (duration or 300) * 0.06
+    if with_tx:
+        base *= 1.8
+    return min(300.0, max(20.0, base))
+
+
+def compress_audio(audio_bytes, suffix, log):
+    """يضغط الصوت إلى أحادي 16kHz بجودة كافية للكلام: يصغر الملف 5-10 أضعاف فيُرسل أسرع.
+    لا يؤثر على التوقيتات، وإن لم تتوفر أداة الضغط يُستخدم الملف الأصلي."""
+    if len(audio_bytes) < 2 * 1024 * 1024:
+        return audio_bytes, suffix
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        try:
+            import imageio_ffmpeg
+
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            exe = None
+    if not exe:
+        log("ffmpeg غير متوفر: أُرسل الملف الأصلي")
+        return audio_bytes, suffix
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "in" + suffix)
+            dst = os.path.join(tmp, "out.mp3")
+            with open(src, "wb") as f:
+                f.write(audio_bytes)
+            subprocess.run(
+                [exe, "-y", "-v", "error", "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", dst],
+                check=True, timeout=150, capture_output=True,
+            )
+            with open(dst, "rb") as f:
+                out = f.read()
+        if 0 < len(out) < len(audio_bytes):
+            log(f"ضُغط الملف من {len(audio_bytes) / 1048576:.1f} إلى {len(out) / 1048576:.1f} MB")
+            return out, ".mp3"
+    except Exception as error:
+        log(f"تعذّر الضغط: {str(error)[:120]}")
+    return audio_bytes, suffix
+
+
 def process(client, audio_bytes, suffix, subject, duration=None,
-            stage_callback=None, log_callback=None):
+            stage_callback=None, log_callback=None, with_tx=True):
     """يحلل التسجيل. يعيد {"status": "ok", ...} أو {"status": "error", ...}."""
     uploaded = None
 
@@ -213,11 +274,17 @@ def process(client, audio_bytes, suffix, subject, duration=None,
 
     try:
         stage("preparing")
+        audio_bytes, suffix = compress_audio(audio_bytes, suffix, log)
         audio_part, uploaded = build_audio_part(client, audio_bytes, suffix)
 
         stage("analyzing")
         length = f"{int(duration)} seconds" if duration else "unknown"
-        prompt = PROMPT.format(subject=subject.strip() or "unspecified", length=length)
+        prompt = PROMPT.format(
+            subject=subject.strip() or "unspecified", length=length,
+            tx_rule=TX_RULE_ON if with_tx else TX_RULE_OFF,
+            example=EXAMPLE_ON if with_tx else EXAMPLE_OFF,
+        )
+        hedge_s = min(120.0, max(25.0, estimate_seconds(duration, with_tx) * 0.8))
         max_seconds = (duration if duration else MAX_MINUTES * 60) + 5
 
         from google.genai import types
@@ -263,7 +330,7 @@ def process(client, audio_bytes, suffix, subject, duration=None,
         launch()
         try:
             while True:
-                finished, _ = wait(list(pending), timeout=HEDGE_S, return_when=FIRST_COMPLETED)
+                finished, _ = wait(list(pending), timeout=hedge_s, return_when=FIRST_COMPLETED)
                 for fut in finished:
                     model = pending.pop(fut)
                     try:
@@ -312,7 +379,7 @@ def run_job(job, client):
     try:
         result = process(
             client, job["audio"], job["suffix"], job["subject"], job["duration"],
-            stage_callback=lambda s: job.update(stage=s),
+            with_tx=job.get("with_tx", True), stage_callback=lambda s: job.update(stage=s),
             log_callback=lambda m: job["log"].append(m),
         )
     except Exception as error:
@@ -331,12 +398,12 @@ def purge_jobs(jobs):
         jobs.pop(min(jobs, key=lambda j: jobs[j]["created"]), None)
 
 
-def start_job(jobs, client, audio_bytes, name, suffix, subject, duration):
+def start_job(jobs, client, audio_bytes, name, suffix, subject, duration, with_tx=True):
     purge_jobs(jobs)
     job_id = uuid.uuid4().hex[:12]
     job = {
         "id": job_id, "name": name, "suffix": suffix, "subject": subject.strip(),
-        "duration": duration, "audio": audio_bytes,
+        "duration": duration, "audio": audio_bytes, "with_tx": with_tx,
         "mime": MIME.get(suffix, "audio/mpeg"),
         "status": "running", "stage": "preparing", "log": [],
         "created": time.time(), "result": None,
@@ -585,7 +652,7 @@ div[data-testid="InputInstructions"] { position: absolute !important; left: 10px
 .cn { flex: 1; height: 2px; margin-top: 31px; background: linear-gradient(90deg, #4fd8ff, #8a6bff); box-shadow: 0 0 10px rgba(110,170,255,.7); }
 .status-note { color: #8fa4d4; font-size: .8rem; text-align: center; margin-top: .8rem; }
 
-.st-key-side_box { border: 1.5px solid #4fd8ff; border-radius: 14px; padding: .6rem 1rem; margin: .5rem 0 .8rem;
+.st-key-side_box { border: 1.5px solid #4fd8ff; border-radius: 14px; padding: .8rem 1.5rem; margin: .5rem 0 .8rem;
   background: rgba(79,216,255,.1); box-shadow: 0 0 14px rgba(79,216,255,.25); overflow: hidden; }
 .st-key-side_box label, .st-key-side_box [data-testid="stWidgetLabel"] { width: 100%; }
 .st-key-side_box p { color: #fff !important; font-weight: 700; font-size: 1rem; margin: 0; }
@@ -597,7 +664,15 @@ div[data-testid="InputInstructions"] { position: absolute !important; left: 10px
 .stat b { display: block; color: #8fdcff; font-size: 1.5rem; font-weight: 800; }
 .stat span { color: #b9c9ea; font-size: .82rem; }
 [data-testid="stExpander"] { border: 1px solid rgba(120,170,255,.3); border-radius: 18px; background: rgba(255,255,255,.05); }
-[data-testid="stExpander"] details { border: 0; background: transparent; }
+[data-testid="stExpander"] details { border: 0; background: transparent !important; }
+[data-testid="stExpander"] summary { background: rgba(255,255,255,.08) !important; border-radius: 18px; color: #fff !important; }
+[data-testid="stExpander"] summary p, [data-testid="stExpander"] summary span { color: #fff !important; font-weight: 700; }
+[data-testid="stExpander"] summary svg { color: #fff !important; fill: #fff !important; }
+[data-testid="stExpander"] [data-testid="stExpanderDetails"] { background: transparent !important; color: #e6efff; }
+.tx-title { color: #8fdcff; font-weight: 800; margin: .8rem 0 .3rem; font-size: .95rem; }
+.tx-box { white-space: pre-wrap; unicode-bidi: plaintext; background: rgba(255,255,255,.06); border-radius: 12px;
+  border-right: 3px solid #4fd8ff; padding: .8rem 1rem; color: #e6efff; line-height: 1.9; font-size: .95rem; }
+div[data-testid="stCheckbox"] p { color: #dbe7ff; }
 .q-row { background: rgba(255,255,255,.06); border-radius: 16px; padding: .65rem 1rem; margin: .4rem 0;
   border: 1px solid rgba(120,170,255,.28); color: #e6efff; unicode-bidi: plaintext; }
 .q-time { color: #6fe0ff; font-weight: 800; margin-left: .7rem; }
@@ -670,7 +745,7 @@ def job_percent(job):
     elapsed = time.time() - job["created"]
     if job["stage"] == "preparing":
         return min(10, int(elapsed * 3))
-    expected = min(150.0, max(20.0, 15 + (job.get("duration") or 300) * 0.06))
+    expected = estimate_seconds(job.get("duration"), job.get("with_tx", True))
     fast = 70 * (1 - math.exp(-2.2 * elapsed / expected))
     crawl = 19 * (1 - math.exp(-max(0.0, elapsed - expected) / (3 * expected)))
     return min(99, int(10 + fast + crawl))
@@ -808,6 +883,9 @@ def show_results(job_id):
             expanded=item["relevant"],
         ):
             st.write(item["summary"] or "لا يوجد ملخص لهذا المقطع.")
+            if item.get("transcript"):
+                st.markdown('<div class="tx-title">📝 التفريغ النصي</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="tx-box">{html.escape(item["transcript"])}</div>', unsafe_allow_html=True)
             st.caption(f"درجة الثقة: {item['confidence']:.0%}")
             if st.button("▶ استمع من هنا", key=f"play_{item['start']}"):
                 st.session_state["play_key"] = item["start"]
@@ -877,6 +955,7 @@ with st.container(key="upload_card"):
 subject = st.text_input(
     "اسم المادة (اختياري)", placeholder="مثال: مقدمة في الذكاء الاصطناعي"
 )
+with_tx = st.checkbox("إضافة التفريغ النصي لكل مقطع (أبطأ قليلاً)", value=True, key="with_tx")
 
 ready = False
 info = None
@@ -911,7 +990,7 @@ run_analysis = st.button(
 if run_analysis and ready:
     st.session_state.pop("play_key", None)
     job_id = start_job(
-        JOBS, client, audio_file.getvalue(), audio_file.name, suffix, subject, info["duration"]
+        JOBS, client, audio_file.getvalue(), audio_file.name, suffix, subject, info["duration"], with_tx
     )
     st.query_params["job"] = job_id  # الرقم في الرابط يعيد النتيجة بعد التحديث
     job = JOBS[job_id]
