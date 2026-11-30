@@ -21,18 +21,20 @@ import streamlit as st
 MODEL = os.environ.get("NAQI_MODEL", "gemini-3.8-flash")
 FALLBACK_MODEL = os.environ.get("NAQI_FALLBACK_MODEL", "gemini-3.6-flash")
 FALLBACK_MODEL_2 = os.environ.get("NAQI_FALLBACK_MODEL_2", "gemini-2.5-flash")
-MODELS = [m for i, m in enumerate([MODEL, FALLBACK_MODEL, FALLBACK_MODEL_2]) if m and m not in [MODEL, FALLBACK_MODEL, FALLBACK_MODEL_2][:i]]
+FALLBACK_MODEL_3 = os.environ.get("NAQI_FALLBACK_MODEL_3", "gemini-2.5-flash-lite")
+MODELS = list(dict.fromkeys(m for m in (MODEL, FALLBACK_MODEL, FALLBACK_MODEL_2, FALLBACK_MODEL_3) if m))
 MAX_MB = 25
 MAX_MINUTES = 60
 MAX_RETRIES = 7
 TIMEOUT_MS = 120_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
-JOB_DEADLINE_S = 240     # أقصى انتظار للمحاولة الأولى (ليس الزمن المعتاد)
-RETRY_DEADLINE_S = 150   # أقصى انتظار لإعادة تحليل الأجزاء التي فشلت
+JOB_DEADLINE_S = 300     # أقصى انتظار للمحاولة الأولى (ليس الزمن المعتاد)
+RETRY_DEADLINE_S = 180   # أقصى انتظار لإعادة تحليل الأجزاء التي فشلت
 CHUNK_S = 360            # طول كل جزء يُحلَّل بالتوازي (6 دقائق)
 MAX_PARALLEL = 6         # أقصى عدد أجزاء تُرسل معاً
-MAX_ATTEMPTS = 5         # محاولات كل جزء قبل اعتباره فاشلاً     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
+MAX_ATTEMPTS = 8         # محاولات كل جزء قبل اعتباره فاشلاً
+MAX_REQUESTS_AT_ONCE = 8 # أقصى طلبات متزامنة إلى Gemini من كل المستخدمين معاً     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
 JOB_TTL_S = 2 * 3600     # مدة بقاء النتيجة في ذاكرة الخادم
-MAX_JOBS = 6
+MAX_JOBS = 20
 INLINE_LIMIT_MB = 18     # أقل من هذا الحجم يُرسل مباشرة بلا خطوة رفع منفصلة (أسرع)
 MIME = {
     ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
@@ -79,6 +81,20 @@ EXAMPLE = (
     '{"segments": [{"start": 0, "end": 60, "relevant": true, "confidence": 0.9, "title": "...", '
     '"transcript": "..."}],\n "questions": [{"time": 120, "end": 170, "text": "...", "answer": "..."}]}'
 )
+
+
+@st.cache_resource(show_spinner=False)
+def get_runtime():
+    """حالة مشتركة بين كل المستخدمين: بوابة الطلبات، ونماذج مشغولة مؤقتاً، ونماذج غير موجودة."""
+    return {
+        "gate": threading.BoundedSemaphore(MAX_REQUESTS_AT_ONCE),
+        "ffmpeg": threading.BoundedSemaphore(2),
+        "cool": {},
+        "dead": set(),
+    }
+
+
+RUNTIME = get_runtime()
 
 
 # ---------------- أدوات مساعدة ----------------
@@ -265,10 +281,11 @@ def compress_audio(audio_bytes, suffix, log):
             dst = os.path.join(tmp, "out.mp3")
             with open(src, "wb") as f:
                 f.write(audio_bytes)
-            subprocess.run(
-                [exe, "-y", "-v", "error", "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", dst],
-                check=True, timeout=150, capture_output=True,
-            )
+            with RUNTIME["ffmpeg"]:
+                subprocess.run(
+                    [exe, "-y", "-v", "error", "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", dst],
+                    check=True, timeout=150, capture_output=True,
+                )
             with open(dst, "rb") as f:
                 out = f.read()
         if 0 < len(out) < len(audio_bytes):
@@ -290,11 +307,12 @@ def split_audio(audio_bytes, duration, log, seg_s=CHUNK_S, force=False):
             src = os.path.join(tmp, "in.mp3")
             with open(src, "wb") as f:
                 f.write(audio_bytes)
-            subprocess.run(
-                [exe, "-y", "-v", "error", "-i", src, "-f", "segment", "-segment_time", str(seg_s),
-                 "-c", "copy", "-reset_timestamps", "1", os.path.join(tmp, "part_%03d.mp3")],
-                check=True, timeout=120, capture_output=True,
-            )
+            with RUNTIME["ffmpeg"]:
+                subprocess.run(
+                    [exe, "-y", "-v", "error", "-i", src, "-f", "segment", "-segment_time", str(seg_s),
+                     "-c", "copy", "-reset_timestamps", "1", os.path.join(tmp, "part_%03d.mp3")],
+                    check=True, timeout=120, capture_output=True,
+                )
             names = sorted(n for n in os.listdir(tmp) if n.startswith("part_"))
             parts = []
             for i, name in enumerate(names):
@@ -311,6 +329,15 @@ def split_audio(audio_bytes, duration, log, seg_s=CHUNK_S, force=False):
     return single
 
 
+def pick_model(attempts, shift):
+    """يختار النموذج: يتجنب المشغول مؤقتاً (بعد 429/503) وغير الموجود، ويبدّل بين المتاح."""
+    now = time.time()
+    alive = [m for m in MODELS if m not in RUNTIME["dead"]] or list(MODELS)
+    healthy = [m for m in alive if RUNTIME["cool"].get(m, 0) <= now]
+    pool = healthy or alive
+    return pool[(attempts + shift) % len(pool)]
+
+
 def analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, suffix=".mp3", shift=0):
     """تحليل جزء واحد: محاولات متعددة مع تبديل النموذج وانتظار متزايد عند الضغط."""
     from google.genai import types
@@ -321,11 +348,12 @@ def analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, suffix=
     attempts = 0
     try:
         while attempts < MAX_ATTEMPTS and time.time() < deadline:
-            model = MODELS[(attempts + shift) % len(MODELS)]
+            model = pick_model(attempts, shift)
             try:
-                response = client.models.generate_content(
-                    model=model, contents=[prompt, audio_part], config=make_config(think)
-                )
+                with RUNTIME["gate"]:
+                    response = client.models.generate_content(
+                        model=model, contents=[prompt, audio_part], config=make_config(think)
+                    )
                 text = response.text
                 if not text:
                     try:
@@ -342,10 +370,14 @@ def analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, suffix=
                     continue
                 attempts += 1
                 lowered = last_error.lower()
-                if "429" in lowered or "resource_exhausted" in lowered:
-                    time.sleep(8 + 4 * random.random())  # حد الاستخدام يُعاد ضبطه كل دقيقة
+                if "404" in lowered or "not found" in lowered or "not supported" in lowered:
+                    RUNTIME["dead"].add(model)  # النموذج غير متاح لهذا المفتاح: لا نعيد المحاولة معه
                 elif is_temporary_api_error(error):
-                    time.sleep(min(2 * attempts, 8) + random.random())
+                    RUNTIME["cool"][model] = time.time() + 40  # نريحه قليلاً ونجرب غيره
+                if "429" in lowered or "resource_exhausted" in lowered:
+                    time.sleep(10 + 6 * random.random())  # حد الاستخدام يُعاد ضبطه كل دقيقة
+                elif is_temporary_api_error(error):
+                    time.sleep(min(3 * 2 ** (attempts - 1), 20) * (0.7 + 0.6 * random.random()))
         raise RuntimeError(last_error or "انتهت مهلة التحليل")
     finally:
         if uploaded is not None:
@@ -426,27 +458,30 @@ def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=
         ok1, err1 = run_pass(first, time.time() + JOB_DEADLINE_S, 0, tick)
 
         pieces = [(chunks[i][1], res) for i, res in ok1.items()]  # (إزاحة بالثواني، (مقاطع، أسئلة))
-        missing = []
         last_error = next(iter(err1.values()), "")
-
-        if err1:
-            # إعادة المحاولة للأجزاء الفاشلة فقط: نقسم كل جزء إلى نصفين (رد أصغر وأسرع) بنموذج مختلف
-            log(f"إعادة تحليل {len(err1)} جزء بعد الفشل")
-            retry, offsets = {}, {}
-            for i in err1:
-                data, offset, length = chunks[i][0], chunks[i][1], chunks[i][2]
+        regions = [(chunks[i][0], chunks[i][1], chunks[i][2]) for i in err1]
+        rounds = 0
+        while regions and rounds < 2:
+            # الأجزاء الفاشلة فقط: تُقسّم إلى نصفين (رد أصغر وأسرع) وتُرسل بنموذج مختلف
+            rounds += 1
+            log(f"إعادة تحليل {len(regions)} جزء (الجولة {rounds})")
+            tasks, meta = {}, {}
+            k = 0
+            for data, offset, length in regions:
                 parts = [(data, 0, length)]
                 if compressed and length and length > 90:
                     parts = split_audio(data, length, log, seg_s=int(length / 2) + 1, force=True)
                 for j, (pdata, poff, plen) in enumerate(parts):
-                    retry[(i, j)] = (pdata, plen, f"[{i + 1}.{j + 1}]", j, len(parts))
-                    offsets[(i, j)] = (offset + poff, offset + poff + int(plen or CHUNK_S))
-            ok2, err2 = run_pass(retry, time.time() + RETRY_DEADLINE_S, 1)
+                    tasks[k] = (pdata, plen, f"[R{rounds}.{k + 1}]", j, len(parts))
+                    meta[k] = (pdata, offset + poff, plen)
+                    k += 1
+            ok2, err2 = run_pass(tasks, time.time() + RETRY_DEADLINE_S, rounds)
             for key, res in ok2.items():
-                pieces.append((offsets[key][0], res))
+                pieces.append((meta[key][1], res))
+            regions = [meta[key] for key in err2]
             for key in err2:
-                missing.append(offsets[key])
                 last_error = err2[key]
+        missing = [(o, o + int(ln or CHUNK_S)) for _, o, ln in regions]
         progress(total, total)
 
         if not pieces:
@@ -478,6 +513,15 @@ def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=
 
 
 # ---------------- المهام الخلفية (تبقى بعد تحديث الصفحة) ----------------
+BUSY_KEYS = ("503", "429", "UNAVAILABLE", "EXHAUSTED", "OVERLOAD", "HIGH DEMAND")
+
+
+def note_log(job, message):
+    job["log"].append(message)
+    if any(key in message.upper() for key in BUSY_KEYS):
+        job["busy_at"] = time.time()
+
+
 def run_job(job, client):
     """تعمل في خيط خلفي: لا تستخدم st هنا أبداً."""
     try:
@@ -485,7 +529,7 @@ def run_job(job, client):
             client, job["audio"], job["suffix"], job["subject"], job["duration"],
             stage_callback=lambda s: job.update(stage=s),
             progress_callback=lambda d, t: job.update(chunks_done=d, chunks_total=t),
-            log_callback=lambda m: job["log"].append(m),
+            log_callback=lambda m: note_log(job, m),
         )
     except Exception as error:
         result = {"status": "error", "message": "حدث خطأ غير متوقع.", "detail": str(error)}
@@ -494,7 +538,8 @@ def run_job(job, client):
     job["status"] = "done" if result["status"] == "ok" else "error"
     job["finished"] = time.time()
     save_job(job)
-
+    if (JOB_DIR / f"{job['id']}.audio").exists():
+        job["audio"] = None  # الصوت محفوظ على القرص: نحرر الذاكرة
 
 JOB_DIR = Path(tempfile.gettempdir()) / "naqi_jobs"
 JOB_ID_RE = re.compile(r"[0-9a-f]{12}")
@@ -523,7 +568,7 @@ def get_job(jobs, job_id):
         return job
     try:
         meta = json.loads((JOB_DIR / f"{job_id}.json").read_text(encoding="utf-8"))
-        meta["audio"] = (JOB_DIR / f"{job_id}.audio").read_bytes()
+        meta["audio"] = None  # يُقرأ من القرص عند التشغيل فقط
     except Exception:
         return None
     if time.time() - meta.get("created", 0) > JOB_TTL_S:
@@ -548,10 +593,13 @@ def purge_jobs(jobs):
     except Exception:
         pass
     now = time.time()
-    for jid in [j for j, v in jobs.items() if now - v["created"] > JOB_TTL_S]:
+    for jid in [j for j, v in jobs.items() if v["status"] != "running" and now - v["created"] > JOB_TTL_S]:
         jobs.pop(jid, None)
     while len(jobs) >= MAX_JOBS:
-        jobs.pop(min(jobs, key=lambda j: jobs[j]["created"]), None)
+        finished = [j for j, v in jobs.items() if v["status"] != "running"]
+        if not finished:
+            break  # لا نحذف مهمة جارية أبداً
+        jobs.pop(min(finished, key=lambda j: jobs[j]["created"]), None)
 
 
 def start_job(jobs, client, audio_bytes, name, suffix, subject, duration, with_tx=True):
@@ -724,7 +772,7 @@ a[href*="streamlit.io"], button[title="View fullscreen"] { display: none !import
 .stMarkdown table { border-collapse: collapse; width: 100%; margin: .4rem 0; }
 .stMarkdown th, .stMarkdown td { border: 1px solid rgba(120,170,255,.4); padding: .4rem .7rem; }
 .stMarkdown th { background: rgba(79,216,255,.14); color: #fff; }
-bdi { unicode-bidi: isolate; }
+bdi { unicode-bidi: isolate; display: inline-block; max-width: 100%; }
 .eq { transform-box: fill-box; transform-origin: center; animation: nq-eq 1.8s ease-in-out infinite; }
 @keyframes nq-eq { 50% { transform: scaleY(.7); } }
 
@@ -933,12 +981,17 @@ def fill_drop(percent):
     )
 
 
-def steps_html(active, percent=0, last_log=""):
+def steps_html(active, percent=0, busy=False):
     done0 = active > 0
     c0 = CHECK_ICON if done0 else ARROW_ICON
     cls0 = "" if done0 else "on"
     cls1 = "wave" + ("" if active >= 1 else " dim")
-    note = "نوشك على الانتهاء... قد يتأخر قليلاً عند ازدحام الخدمة." if percent >= 90 else ""
+    if busy:
+        note = "الخدمة مشغولة قليلاً الآن، نعيد المحاولة تلقائياً ولن تفقد شيئاً..."
+    elif percent >= 90:
+        note = "نوشك على الانتهاء..."
+    else:
+        note = ""
     return (
         '<div class="prog"><div class="prog-row">'
         f'<div class="p-main"><div class="p-title"><span>جاري تحليل المحاضرة...</span><b>{percent}%</b></div>'
@@ -989,47 +1042,92 @@ def rich(text):
     return TERM_RE.sub(lambda m: f'<bdi dir="rtl">({m.group(1)})</bdi>', safe)
 
 
+def job_audio(job):
+    """الصوت الأصلي: من الذاكرة إن وُجد وإلا من القرص."""
+    if job.get("audio"):
+        return job["audio"]
+    try:
+        return (JOB_DIR / f"{job['id']}.audio").read_bytes()
+    except OSError:
+        return b""
+
+
 def play_clip(job, start, end=None):
     """تشغيل مقطع محدد (من start إلى end) من الصوت الأصلي."""
+    audio = job_audio(job)
+    if not audio:
+        st.warning("الصوت الأصلي لم يعد متاحاً. ارفع التسجيل من جديد.")
+        return
     kwargs = {"format": job["mime"], "start_time": int(start)}
     if end:
         kwargs["end_time"] = int(end)
     try:
-        st.audio(job["audio"], autoplay=True, **kwargs)
+        st.audio(audio, autoplay=True, **kwargs)
     except TypeError:
         kwargs.pop("end_time", None)
-        st.audio(job["audio"], **kwargs)
+        st.audio(audio, **kwargs)
 
 
 def play_segment(job, start):
-    try:
-        st.audio(job["audio"], format=job["mime"], start_time=int(start), autoplay=True)
-    except TypeError:
-        st.audio(job["audio"], format=job["mime"], start_time=int(start))
+    play_clip(job, start)
 
 
 @st.fragment(run_every=2)
 def job_status_panel(job_id):
     """يتحدث كل ثانيتين دون إعادة تحميل الصفحة، وعند الانتهاء يعرض النتائج."""
-    job = JOBS.get(job_id)
-    if job is None or job["status"] != "running":
+    job = JOBS.get(job_id) or get_job(JOBS, job_id)
+    if job is None:
+        st.warning("لم يعد هذا التحليل متاحاً. ارفع التسجيل من جديد.")
+        return
+    if job["status"] != "running":
         st.rerun()
         return
     active = {"preparing": 0, "analyzing": 1, "complete": 2}.get(job["stage"], 0)
-    last_log = job["log"][-1] if job["log"] else ""
-    st.markdown(
-        steps_html(active, job_percent(job), last_log), unsafe_allow_html=True
-    )
+    busy = time.time() - job.get("busy_at", 0) < 25
+    st.markdown(steps_html(active, job_percent(job), busy), unsafe_allow_html=True)
 
 
-@st.fragment
-def show_results(job_id):
+def normalize_result(result):
+    """يُكمل الحقول الناقصة (نتائج محفوظة بصيغة أقدم) فلا يتعطل العرض أبداً."""
+    segments = []
+    for seg in result.get("segments") or []:
+        try:
+            start, end = int(seg["start"]), int(seg["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        relevant = bool(seg.get("relevant", True))
+        text = str(seg.get("transcript") or seg.get("summary") or "").strip()
+        title = str(seg.get("title") or "").strip()
+        if not title:
+            title = " ".join(text.replace("*", " ").split()[:6]) if text else ""
+        try:
+            confidence = float(seg.get("confidence", 0.5))
+        except (TypeError, ValueError):
+            confidence = 0.5
+        segments.append({
+            "start": start, "end": max(end, start + 1), "relevant": relevant, "confidence": confidence,
+            "title": title or ("موضوع المحاضرة" if relevant else "حديث جانبي"), "transcript": text,
+        })
+    questions = []
+    for q in result.get("questions") or []:
+        try:
+            stamp = int(q["time"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        questions.append({
+            "time": stamp, "end": int(q.get("end") or stamp + 60),
+            "text": str(q.get("text") or ""), "answer": str(q.get("answer") or ""),
+        })
+    return {**result, "segments": segments, "questions": questions, "missing": result.get("missing") or []}
+
+
+def _render_results(job_id):
     """داخل fragment: الضغط على زر أو مفتاح لا يعيد تشغيل الصفحة كلها (أسرع)."""
     job = JOBS.get(job_id)
     result = job["result"] if job else None
     if not result:
         return
-    if result["status"] != "ok":
+    if result.get("status") != "ok":
         st.error(result.get("message", "حدث خطأ غير متوقع."))
         with st.expander("التفاصيل التقنية"):
             st.code(result.get("detail", "لا توجد تفاصيل إضافية"))
@@ -1037,7 +1135,11 @@ def show_results(job_id):
                 st.code("\n".join(job["log"]))
         return
 
+    result = normalize_result(result)
     segments = result["segments"]
+    if not segments:
+        st.info("لم تُرصد مقاطع في هذا التسجيل.")
+        return
     total = sum(s["end"] - s["start"] for s in segments)
     useful = sum(s["end"] - s["start"] for s in segments if s["relevant"])
     n_relevant = sum(1 for s in segments if s["relevant"])
@@ -1060,7 +1162,7 @@ def show_results(job_id):
 
     if result.get("missing"):
         ranges = "، ".join(f"{fmt(a)}–{fmt(b)}" for a, b in result["missing"])
-        st.warning(f"تعذّر تحليل الأجزاء التالية بسبب ضغط الخدمة: {ranges}. أعد رفع التسجيل لتحليلها.")
+        st.warning(f"لم يكتمل تحليل هذه الأجزاء بسبب ازدحام مؤقت عند الخدمة: {ranges}. باقي النتائج كاملة، ويمكنك إعادة رفع التسجيل لتحليل هذه الأجزاء.")
     with st.container(key="side_box"):
         show_all = st.toggle("اعرض المقاطع الجانبية أيضاً", value=False, key="show_side")
     for item in segments:
@@ -1095,6 +1197,20 @@ def show_results(job_id):
             st.session_state["play_q"] = i
         if st.session_state.get("play_q") == i:
             play_clip(job, q["time"], q["end"])
+
+
+@st.fragment
+def show_results(job_id):
+    """عرض آمن: أي خطأ في بيانات قديمة أو ناقصة يظهر كرسالة، لا كانهيار للصفحة."""
+    try:
+        _render_results(job_id)
+    except Exception as error:
+        st.error("تعذّر عرض هذه النتيجة. اضغط «تحليل جديد» ثم ارفع التسجيل من جديد.")
+        with st.expander("التفاصيل التقنية"):
+            st.code(repr(error))
+    if st.button("🔄 تحليل جديد", key="new_analysis"):
+        st.session_state["clear_job"] = True
+        st.rerun()
 
 
 # ---------------- الصفحة ----------------
@@ -1150,6 +1266,14 @@ try:
     cookie_id = st.context.cookies.get("naqi_job")
 except Exception:
     cookie_id = None
+if st.session_state.pop("clear_job", False):
+    st.session_state["ignore_cookie"] = cookie_id or ""
+    if "job" in st.query_params:
+        del st.query_params["job"]
+    set_job_cookie(None)
+    cookie_id = None
+if cookie_id and cookie_id == st.session_state.get("ignore_cookie"):
+    cookie_id = None  # الكوكي القديم يبقى في اتصال الصفحة الحالية رغم مسحه
 url_id = st.query_params.get("job")
 job_id = url_id or cookie_id
 job = get_job(JOBS, job_id)
@@ -1217,3 +1341,4 @@ if job:
     else:
         show_results(job["id"])
 
+q
