@@ -1336,9 +1336,18 @@ if run_analysis and ready:
     job = JOBS[job_id]
 
 if job:
-    if job["status"] == "running":
-        job_status_panel(job["id"])
-    else:
-        show_results(job["id"])
+    try:
+        if job["status"] == "running":
+            job_status_panel(job["id"])
+        else:
+            show_results(job["id"])
+    except Exception as error:
+        import traceback
 
-q
+        st.error("تعذّر عرض الصفحة. اضغط «تحليل جديد» أو حدّث الصفحة.")
+        with st.expander("التفاصيل التقنية"):
+            st.code(traceback.format_exc())
+        if st.button("🔄 تحليل جديد", key="reset_after_error"):
+            st.session_state["clear_job"] = True
+            st.rerun()
+
