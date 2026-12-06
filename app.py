@@ -63,6 +63,10 @@ Use "" as the transcript of side-talk segments.
 TERMS: every medical or technical term you hear must be written, in the transcript, titles and questions,
 exactly as (English term: Arabic meaning), for example (Cholecystitis: التهاب المرارة). English letters
 may appear ONLY inside such parentheses.
+Spell every English or Latin term in its standard medical spelling, and give the Arabic equivalent used in
+standard Arabic medical dictionaries (for example medial: إنسي, lateral: وحشي, proximal: قريب, distal: بعيد,
+dorsal: ظهري, ventral: بطني, anterior: أمامي, posterior: خلفي). Never translate an anatomical or clinical term
+literally or by its everyday meaning. If you are unsure of a term, write the closest standard term.
 DIRECTION: all text is Arabic, right-to-left. Never start a sentence, a line or a title with English
 letters and never write English sentences.
 CONSTRAINTS:
@@ -123,6 +127,73 @@ def get_audio_duration(audio_bytes, filename):
     finally:
         if temp_path and os.path.exists(temp_path):
             os.remove(temp_path)
+
+
+
+GLOSSARY = {
+    "medial": "إنسي", "lateral": "وحشي", "median": "ناصف (متوسط)", "anterior": "أمامي", "posterior": "خلفي",
+    "superior": "علوي", "inferior": "سفلي", "proximal": "قريب (دانٍ)", "distal": "بعيد (قاصٍ)",
+    "dorsal": "ظهري", "ventral": "بطني", "cranial": "قحفي (نحو الرأس)", "caudal": "ذنبي (نحو الذيل)",
+    "superficial": "سطحي", "deep": "عميق", "ipsilateral": "على الجانب نفسه", "contralateral": "على الجانب المقابل",
+    "bilateral": "ثنائي الجانب", "unilateral": "أحادي الجانب", "sagittal": "سهمي", "coronal": "إكليلي",
+    "transverse": "مستعرض", "axial": "محوري", "palmar": "راحي", "plantar": "أخمصي", "volar": "راحي",
+    "visceral": "حشوي", "parietal": "جداري", "peripheral": "محيطي", "central": "مركزي",
+    "afferent": "وارد", "efferent": "صادر", "flexion": "ثني", "extension": "بسط", "abduction": "تبعيد",
+    "adduction": "تقريب", "rotation": "دوران", "supination": "استلقاء (راحة اليد للأعلى)",
+    "pronation": "كبّ (راحة اليد للأسفل)", "inversion": "قلب للداخل", "eversion": "قلب للخارج",
+    "anastomosis": "مفاغرة", "ischemia": "إقفار", "hypoxia": "نقص الأكسجة", "necrosis": "نخر",
+    "infarction": "احتشاء", "inflammation": "التهاب", "edema": "وذمة", "hyperplasia": "فرط تنسج",
+    "hypertrophy": "تضخم", "atrophy": "ضمور", "dysplasia": "خلل تنسج", "metaplasia": "حؤول",
+    "neoplasia": "تنشؤ", "neoplasm": "ورم", "benign": "حميد", "malignant": "خبيث", "metastasis": "نقيلة",
+    "etiology": "مسببات المرض", "pathogenesis": "آلية حدوث المرض", "prognosis": "إنذار (مآل المرض)",
+    "diagnosis": "تشخيص", "symptom": "عَرَض", "sign": "علامة", "syndrome": "متلازمة", "acute": "حاد",
+    "chronic": "مزمن", "idiopathic": "مجهول السبب", "congenital": "خلقي", "acquired": "مكتسب",
+    "hemorrhage": "نزف", "thrombosis": "تخثر", "embolism": "صمّة", "hypertension": "فرط ضغط الدم",
+    "hypotension": "هبوط ضغط الدم", "tachycardia": "تسرع القلب", "bradycardia": "بطء القلب",
+    "dyspnea": "ضيق النفس", "cyanosis": "زرقة", "jaundice": "يرقان", "ascites": "استسقاء بريتواني",
+    "cholecystitis": "التهاب المرارة", "hepatitis": "التهاب الكبد", "nephritis": "التهاب الكلية",
+    "gastritis": "التهاب المعدة", "appendicitis": "التهاب الزائدة الدودية", "pneumonia": "ذات الرئة",
+    "anemia": "فقر الدم", "leukocytes": "الكريات البيض", "erythrocytes": "الكريات الحمر",
+    "platelets": "الصفيحات", "antibody": "جسم مضاد", "antigen": "مستضد", "pathology": "علم الأمراض",
+    "physiology": "علم وظائف الأعضاء", "anatomy": "علم التشريح", "histology": "علم الأنسجة",
+    "embryology": "علم الأجنّة", "pharmacology": "علم الأدوية", "epithelium": "ظهارة",
+    "connective tissue": "نسيج ضام", "cartilage": "غضروف", "ligament": "رباط", "tendon": "وتر",
+    "fascia": "لفافة", "synapse": "مشبك عصبي", "neuron": "عصبون", "vein": "وريد", "artery": "شريان",
+    "capillary": "وعاء شعري", "ventricle": "بطين", "atrium": "أذين", "mitral valve": "الصمام التاجي",
+    "aortic valve": "الصمام الأبهري", "aorta": "الأبهر", "vena cava": "الأجوف", "pericardium": "التامور",
+    "pleura": "الجنبة", "peritoneum": "الصفاق (البريتوان)", "diaphragm": "الحجاب الحاجز", "trachea": "الرغامى",
+    "bronchus": "قصبة", "alveolus": "سنخ", "esophagus": "المريء", "duodenum": "العفج (الاثنا عشري)",
+    "jejunum": "الصائم", "ileum": "اللفائفي", "ilium": "الحرقفة", "ileus": "الشلل المعوي (انسداد)", "colon": "القولون",
+    "rectum": "المستقيم", "pancreas": "البنكرياس", "spleen": "الطحال", "kidney": "الكلية", "ureter": "الحالب",
+    "bladder": "المثانة", "urethra": "الإحليل", "uvula": "اللهاة", "femur": "عظم الفخذ", "tibia": "الظنبوب",
+    "fibula": "الشظية", "humerus": "العضد", "radius": "الكعبرة", "ulna": "الزند", "clavicle": "الترقوة",
+    "scapula": "لوح الكتف", "sternum": "القص", "vertebra": "فقرة", "skull": "الجمجمة",
+}
+GLOSS_KEYS = list(GLOSSARY)
+FIX_RE = re.compile(r"\(\s*([A-Za-z][A-Za-z \-']{2,40}?)\s*:\s*([^()\n]*?)\s*\)")
+
+
+def fix_terms(text):
+    """يصحح (English: عربي) من قاموس مثبّت: يُصلح الإملاء (meidal→medial) ويثبّت المقابل العربي المعتمد."""
+    if not text or "(" not in text:
+        return text
+    import difflib
+
+    def one(match):
+        term = match.group(1).strip()
+        key = term.lower()
+        if key not in GLOSSARY:
+            close = difflib.get_close_matches(key, GLOSS_KEYS, n=2, cutoff=0.8)
+            close = [c for c in close if c[0] == key[0]]
+            if len(close) == 1 or (len(close) == 2 and
+                    difflib.SequenceMatcher(None, key, close[0]).ratio()
+                    - difflib.SequenceMatcher(None, key, close[1]).ratio() > 0.04):
+                key = close[0]
+            else:
+                return match.group(0)
+        return f"({key}: {GLOSSARY[key]})"
+
+    return FIX_RE.sub(one, text)
 
 
 def validate(data, max_seconds):
@@ -513,6 +584,69 @@ def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=
 
 
 # ---------------- المهام الخلفية (تبقى بعد تحديث الصفحة) ----------------
+
+ENH_FILTER = (
+    "highpass=f=80,lowpass=f=7600,"                                   # Noise Suppression: قص ما خارج نطاق الكلام
+    "afftdn=nr=14:nf=-32:tn=1,"                                       # Noise Reduction: تقليل الضوضاء المستمرة
+    "agate=threshold=0.015:ratio=1.8:attack=15:release=300,"          # كتم الضوضاء بين الكلمات
+    "equalizer=f=2800:t=q:w=1.2:g=3,"                                 # Speech Enhancement: إبراز وضوح الكلام
+    "speechnorm=e=8:r=0.0002:l=1,alimiter=limit=0.95"                 # توحيد مستوى الصوت
+)
+
+
+def enh_path(job, kind):
+    return JOB_DIR / f"{job['id']}.{kind}.mp3"
+
+
+def run_enhance(src_path, out_path, keep=None):
+    exe = ffmpeg_exe()
+    if not exe:
+        raise RuntimeError("ffmpeg غير متوفر")
+    chain = ENH_FILTER
+    if keep:
+        expr = "+".join(f"between(t\\,{a}\\,{b})" for a, b in keep)
+        chain = f"aselect={expr},asetpts=N/SR/TB," + chain
+    with RUNTIME["ffmpeg"]:
+        subprocess.run(
+            [exe, "-y", "-v", "error", "-i", str(src_path), "-vn", "-af", chain,
+             "-ac", "1", "-ar", "24000", "-b:a", "48k", str(out_path)],
+            check=True, timeout=600, capture_output=True,
+        )
+
+
+def relevant_ranges(result):
+    ranges = sorted(
+        (int(sg["start"]), int(sg["end"])) for sg in result.get("segments", []) if sg.get("relevant", True)
+    )
+    merged = []
+    for a, b in ranges:
+        if merged and a <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return [(a, b) for a, b in merged]
+
+
+def make_enhanced(job):
+    """في خيط خلفي بعد انتهاء التحليل: نسخة محسّنة كاملة (للمقاطع) ونسخة منقّاة بلا حديث جانبي."""
+    try:
+        JOB_DIR.mkdir(parents=True, exist_ok=True)
+        src = JOB_DIR / f"{job['id']}.src{job.get('suffix') or '.mp3'}"
+        src.write_bytes(job_audio(job))
+        try:
+            run_enhance(src, enh_path(job, "enh"))
+            keep = relevant_ranges(job["result"])
+            if keep:
+                run_enhance(src, enh_path(job, "clean"), keep)
+            job["enh"] = "ready"
+        finally:
+            src.unlink(missing_ok=True)
+    except Exception as error:
+        job["enh"] = "failed"
+        job["log"].append(f"enhance: {str(error)[:120]}")
+    save_job(job)
+
+
 BUSY_KEYS = ("503", "429", "UNAVAILABLE", "EXHAUSTED", "OVERLOAD", "HIGH DEMAND")
 
 
@@ -538,6 +672,11 @@ def run_job(job, client):
     job["status"] = "done" if result["status"] == "ok" else "error"
     job["finished"] = time.time()
     save_job(job)
+    if result["status"] == "ok":
+        job["enh"] = "pending"
+        threading.Thread(target=make_enhanced, args=(job,), daemon=True).start()
+    else:
+        job["enh"] = "none"
     if (JOB_DIR / f"{job['id']}.audio").exists():
         job["audio"] = None  # الصوت محفوظ على القرص: نحرر الذاكرة
 
@@ -581,6 +720,8 @@ def get_job(jobs, job_id):
             "detail": "server restarted while the job was running",
             "subject": meta.get("subject", ""),
         }
+    if meta.get("enh") == "pending" or meta.get("enh") == "ready":
+        meta["enh"] = "ready" if enh_path(meta, "enh").exists() else "failed"
     jobs[job_id] = meta
     return meta
 
@@ -818,8 +959,18 @@ div[data-testid="stTextInputRootElement"] [data-baseweb="base-input"], div[data-
 div[data-testid="stTextInput"] input { color: #fff !important; -webkit-text-fill-color: #fff !important; caret-color: #4fd8ff;
   background: transparent !important; padding-left: 7.5rem; font-weight: 500; }
 div[data-testid="stTextInput"] input::placeholder { color: #8fa4d4 !important; -webkit-text-fill-color: #8fa4d4 !important; opacity: 1; }
-div[data-testid="InputInstructions"] { position: absolute !important; left: 10px; right: auto; top: 50%; bottom: auto; transform: translateY(-50%);
-  font-size: .7rem; color: #8fa4d4; pointer-events: none; direction: ltr; white-space: nowrap; }
+div[data-testid="InputInstructions"] { display: none !important; }
+div[data-testid="stTextInputRootElement"]::after { content: "Press Enter to apply"; position: absolute; left: 12px; top: 50%;
+  transform: translateY(-50%); font-size: .72rem; color: #8fa4d4; pointer-events: none; direction: ltr; white-space: nowrap;
+  opacity: 0; transition: opacity .15s; line-height: 1; }
+div[data-testid="stTextInputRootElement"]:focus-within::after { opacity: 1; }
+/* انقطاع الإنترنت: تبقى الصفحة ظاهرة وقابلة للتصفح والقراءة بدل أن تبهت أو تُخفى */
+[data-stale="true"], .stale-element, [data-testid="stale-element"] { opacity: 1 !important; filter: none !important; transition: none !important; }
+[data-testid="stConnectionStatus"] { position: fixed !important; top: auto !important; bottom: 10px !important; left: 10px !important;
+  right: auto !important; z-index: 50; background: rgba(15,27,74,.92); border: 1px solid rgba(79,216,255,.4); border-radius: 12px;
+  padding: .3rem .8rem; font-size: .8rem; }
+.stApp, [data-testid="stAppViewContainer"], section.main { pointer-events: auto !important; overflow-y: auto; }
+.enh-list { margin: .2rem 0 .6rem; color: #cfe0ff; line-height: 2; }
 .file-chip { background: rgba(255,255,255,.06); border: 1px solid rgba(79,216,255,.35); border-radius: 16px;
   padding: .7rem 1rem; margin: .4rem 0 .8rem; color: #dbe7ff; font-size: .95rem; unicode-bidi: plaintext; }
 .file-chip .ok { color: #5df0c0; font-weight: 700; display: block; margin-bottom: .15rem; }
@@ -942,7 +1093,7 @@ UPLOAD_HEAD = (
     f'<span class="pill">MP3 {NOTE_ICON}</span></div>'
 )
 UPLOAD_FOOT = (
-    f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجابايت و{MAX_MINUTES} دقيقة</div>'
+    f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجا</div>'
 )
 FOOTER = ""
 
@@ -986,12 +1137,7 @@ def steps_html(active, percent=0, busy=False):
     c0 = CHECK_ICON if done0 else ARROW_ICON
     cls0 = "" if done0 else "on"
     cls1 = "wave" + ("" if active >= 1 else " dim")
-    if busy:
-        note = "الخدمة مشغولة قليلاً الآن، نعيد المحاولة تلقائياً ولن تفقد شيئاً..."
-    elif percent >= 90:
-        note = "نوشك على الانتهاء..."
-    else:
-        note = ""
+    note = "نوشك على الانتهاء..." if percent >= 90 else ""
     return (
         '<div class="prog"><div class="prog-row">'
         f'<div class="p-main"><div class="p-title"><span>جاري تحليل المحاضرة...</span><b>{percent}%</b></div>'
@@ -1054,11 +1200,18 @@ def job_audio(job):
 
 def play_clip(job, start, end=None):
     """تشغيل مقطع محدد (من start إلى end) من الصوت الأصلي."""
-    audio = job_audio(job)
+    mime = job["mime"]
+    audio = None
+    if job.get("enh") == "ready":
+        try:
+            audio, mime = enh_path(job, "enh").read_bytes(), "audio/mpeg"  # النسخة المحسّنة بنفس التوقيت
+        except OSError:
+            audio = None
+    audio = audio or job_audio(job)
     if not audio:
         st.warning("الصوت الأصلي لم يعد متاحاً. ارفع التسجيل من جديد.")
         return
-    kwargs = {"format": job["mime"], "start_time": int(start)}
+    kwargs = {"format": mime, "start_time": int(start)}
     if end:
         kwargs["end_time"] = int(end)
     try:
@@ -1106,7 +1259,7 @@ def normalize_result(result):
             confidence = 0.5
         segments.append({
             "start": start, "end": max(end, start + 1), "relevant": relevant, "confidence": confidence,
-            "title": title or ("موضوع المحاضرة" if relevant else "حديث جانبي"), "transcript": text,
+            "title": fix_terms(title) or ("موضوع المحاضرة" if relevant else "حديث جانبي"), "transcript": fix_terms(text),
         })
     questions = []
     for q in result.get("questions") or []:
@@ -1116,7 +1269,7 @@ def normalize_result(result):
             continue
         questions.append({
             "time": stamp, "end": int(q.get("end") or stamp + 60),
-            "text": str(q.get("text") or ""), "answer": str(q.get("answer") or ""),
+            "text": fix_terms(str(q.get("text") or "")), "answer": fix_terms(str(q.get("answer") or "")),
         })
     return {**result, "segments": segments, "questions": questions, "missing": result.get("missing") or []}
 
@@ -1146,6 +1299,8 @@ def _render_results(job_id):
     side_pct = round(100 * (total - useful) / total) if total else 0
 
     st.markdown('<div class="section-title">💧 نتيجة التنقية</div>', unsafe_allow_html=True)
+    st.download_button("⬇ تنزيل النتائج للقراءة دون إنترنت", results_html(job, result).encode("utf-8"),
+                       file_name="naqi_results.html", mime="text/html", key="dl_html")
     st.markdown(f'<div class="res-file">🎵 {html.escape(job["name"])}</div>', unsafe_allow_html=True)
     st.markdown(
         stats_html([
@@ -1197,6 +1352,72 @@ def _render_results(job_id):
             st.session_state["play_q"] = i
         if st.session_state.get("play_q") == i:
             play_clip(job, q["time"], q["end"])
+
+
+
+def results_html(job, result):
+    """صفحة HTML مستقلة للقراءة دون إنترنت."""
+    result = normalize_result(result)
+    parts = [
+        '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1"><title>NAQI</title>'
+        '<style>body{font-family:system-ui,sans-serif;max-width:800px;margin:auto;padding:16px;line-height:1.9}'
+        'h2{border-bottom:1px solid #ccc;padding-bottom:4px}.t{white-space:pre-wrap}bdi{unicode-bidi:isolate}'
+        '.s{color:#666;font-size:.9em}</style></head><body>',
+        f'<h1>{html.escape(job.get("subject") or "تفريغ المحاضرة")}</h1>',
+    ]
+    for item in result["segments"]:
+        if not item["relevant"]:
+            continue
+        parts.append(f'<h2>{html.escape(item["title"])}</h2><div class="s">{fmt(item["start"])} – {fmt(item["end"])}</div>')
+        parts.append(f'<div class="t">{rich(item["transcript"])}</div>')
+    if result["questions"]:
+        parts.append("<h2>الأسئلة</h2>")
+        for q in result["questions"]:
+            parts.append(f'<p><b>{rich(q["text"])}</b> <span class="s">({fmt(q["time"])})</span><br>{rich(q["answer"])}</p>')
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
+ENH_LIST = (
+    '<div class="enh-list"><div><bdi dir="ltr">Noise Suppression</bdi> — كتم الضوضاء</div>'
+    '<div><bdi dir="ltr">Noise Reduction</bdi> — تقليل الضوضاء</div>'
+    '<div><bdi dir="ltr">Speech Enhancement</bdi> — تحسين الكلام</div></div>'
+)
+
+
+def _enhanced_body(job_id):
+    job = JOBS.get(job_id)
+    if not job:
+        return
+    state = job.get("enh")
+    st.markdown('<div class="section-title">🎧 التسجيل المنقّى الكامل (بلا حديث جانبي)</div>', unsafe_allow_html=True)
+    st.markdown(ENH_LIST, unsafe_allow_html=True)
+    if state == "pending":
+        st.info("جارٍ تجهيز التسجيل المنقّى... يظهر هنا تلقائياً خلال لحظات.")
+        return
+    path = enh_path(job, "clean")
+    if state != "ready" or not path.exists():
+        st.caption("لم يتوفر التسجيل المنقّى لهذا التحليل.")
+        return
+    data = path.read_bytes()
+    st.audio(data, format="audio/mpeg")
+    st.download_button("⬇ تنزيل التسجيل المنقّى", data, file_name="naqi_clean.mp3", mime="audio/mpeg", key="dl_clean")
+
+
+def enhanced_section(job_id):
+    job = JOBS.get(job_id)
+    if not job or job.get("enh") in (None, "none") or job["status"] != "done":
+        return
+    if job.get("enh") == "pending":
+        @st.fragment(run_every=3)
+        def waiting():
+            _enhanced_body(job_id)
+            if (JOBS.get(job_id) or {}).get("enh") != "pending":
+                st.rerun()
+        waiting()
+    else:
+        _enhanced_body(job_id)
 
 
 @st.fragment
@@ -1293,7 +1514,7 @@ with st.container(key="upload_card"):
     st.markdown(UPLOAD_FOOT, unsafe_allow_html=True)
 
 subject = st.text_input(
-    "اسم المادة (اختياري)", placeholder="مثال: مقدمة في الذكاء الاصطناعي"
+    "اسم المادة (اختياري)"
 )
 
 ready = False
@@ -1341,6 +1562,7 @@ if job:
             job_status_panel(job["id"])
         else:
             show_results(job["id"])
+            enhanced_section(job["id"])
     except Exception as error:
         import traceback
 
