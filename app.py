@@ -35,6 +35,8 @@ MAX_ATTEMPTS = 8         # محاولات كل جزء قبل اعتباره فا
 MAX_REQUESTS_AT_ONCE = 8 # أقصى طلبات متزامنة إلى Gemini من كل المستخدمين معاً     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
 JOB_TTL_S = 2 * 3600     # مدة بقاء النتيجة في ذاكرة الخادم
 MAX_JOBS = 30
+MAX_FILES = 8              # أقصى عدد ملفات في الرفع الواحد
+MAX_TOTAL_MB = 300        # أقصى مجموع حجم الملفات معاً (لحماية ذاكرة الخادم)
 MAX_ACTIVE_JOBS = 4       # تحليلات تعمل معاً؛ الباقي ينتظر دوره تلقائياً بلا أخطاء
 INLINE_LIMIT_MB = 18     # أقل من هذا الحجم يُرسل مباشرة بلا خطوة رفع منفصلة (أسرع)
 MIME = {
@@ -777,12 +779,12 @@ def purge_jobs(jobs):
         jobs.pop(min(finished, key=lambda j: jobs[j]["created"]), None)
 
 
-def start_job(jobs, client, audio_bytes, name, suffix, subject, duration, with_tx=True):
+def start_job(jobs, client, audio_bytes, name, suffix, subject, duration, with_tx=True, fkey=""):
     purge_jobs(jobs)
     job_id = uuid.uuid4().hex[:12]
     job = {
         "id": job_id, "name": name, "suffix": suffix, "subject": subject.strip(),
-        "duration": duration, "audio": None, "with_tx": with_tx,
+        "duration": duration, "audio": None, "with_tx": with_tx, "fkey": fkey,
         "mime": MIME.get(suffix, "audio/mpeg"),
         "status": "running", "stage": "queued", "log": [],
         "created": time.time(), "result": None,
@@ -1131,7 +1133,7 @@ UPLOAD_HEAD = (
     f'<span class="pill">MP3 {NOTE_ICON}</span></div>'
 )
 UPLOAD_FOOT = (
-    f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجا</div>'
+    f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجا للملف، وحتى {MAX_FILES} ملفات معاً</div>'
 )
 FOOTER = ""
 
@@ -1380,17 +1382,18 @@ def _render_results(job_id):
     side_pct = round(100 * (total - useful) / total) if total else 0
 
     st.markdown('<div class="section-title">💧 نتيجة التنقية</div>', unsafe_allow_html=True)
+    kid = job_id
     payload = json.dumps(result, ensure_ascii=False)
     subject = job.get("subject") or ""
     col_a, col_b = st.columns(2)
     try:
         with col_a:
             st.download_button("⬇ تنزيل التفريغ Word", build_export("docx", subject, payload),
-                               file_name="naqi_transcript.docx", key="dl_docx",
+                               file_name="naqi_transcript.docx", key=f"dl_docx_{kid}",
                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         with col_b:
             st.download_button("⬇ تنزيل التفريغ PDF", build_export("pdf", subject, payload),
-                               file_name="naqi_transcript.pdf", mime="application/pdf", key="dl_pdf")
+                               file_name="naqi_transcript.pdf", mime="application/pdf", key=f"dl_pdf_{kid}")
     except Exception as error:
         st.caption(f"تعذّر تجهيز ملف التصدير: {error}")
     st.markdown(f'<div class="res-file">🎵 {html.escape(job["name"])}</div>', unsafe_allow_html=True)
@@ -1411,7 +1414,7 @@ def _render_results(job_id):
         ranges = "، ".join(f"{fmt(a)}–{fmt(b)}" for a, b in result["missing"])
         st.warning(f"لم يكتمل تحليل هذه الأجزاء بسبب ازدحام مؤقت عند الخدمة: {ranges}. باقي النتائج كاملة، ويمكنك إعادة رفع التسجيل لتحليل هذه الأجزاء.")
     with st.container(key="side_box"):
-        show_all = st.toggle("اعرض المقاطع الجانبية أيضاً", value=False, key="show_side")
+        show_all = st.toggle("اعرض المقاطع الجانبية أيضاً", value=False, key=f"show_side_{job_id}")
     for item in segments:
         if not (item["relevant"] or show_all):
             continue
@@ -1419,7 +1422,7 @@ def _render_results(job_id):
             f"{'💧' if item['relevant'] else '◦'} {item['title']}  |  {fmt(item['start'])} – {fmt(item['end'])}",
             expanded=item["relevant"],
         ):
-            clip_toggle("▶ استمع من هنا", f"play_{item['start']}", ("s", item["start"]), job, item["start"], item["end"])
+            clip_toggle("▶ استمع من هنا", f"play_{job_id}_{item['start']}", ("s", job_id, item["start"]), job, item["start"], item["end"])
             if item.get("transcript"):
                 st.markdown('<div class="tx-title">📝 التفريغ النصي</div>', unsafe_allow_html=True)
                 st.markdown(rich(item["transcript"]), unsafe_allow_html=True)
@@ -1437,7 +1440,7 @@ def _render_results(job_id):
         if q.get("answer"):
             st.markdown('<div class="tx-title">💡 الإجابة</div>', unsafe_allow_html=True)
             st.markdown(rich(q["answer"]), unsafe_allow_html=True)
-        clip_toggle("▶ استمع للسؤال وإجابته", f"playq_{i}", ("q", i), job, q["time"], q["end"])
+        clip_toggle("▶ استمع للسؤال وإجابته", f"playq_{job_id}_{i}", ("q", job_id, i), job, q["time"], q["end"])
 
 
 
@@ -1516,16 +1519,16 @@ def build_docx(subject, sections, questions):
     doc = Document()
     normal = doc.styles["Normal"]
     normal.font.name = "Arial"
-    normal.font.size = Pt(12)
+    normal.font.size = Pt(14)
     rpr = normal.element.get_or_add_rPr()
     rfonts = rpr.find(qn("w:rFonts"))
     if rfonts is None:
         rfonts = OxmlElement("w:rFonts")
         rpr.append(rfonts)
     for attr in ("w:ascii", "w:hAnsi", "w:cs"):
-        rfonts.set(qn(attr), "Arial")
+        rfonts.set(qn(attr), "Traditional Arabic" if attr == "w:cs" else "Arial")
     szcs = OxmlElement("w:szCs")
-    szcs.set(qn("w:val"), "24")
+    szcs.set(qn("w:val"), "32")
     rpr.append(szcs)
 
     def rtl_par(par):
@@ -1582,7 +1585,6 @@ def build_docx(subject, sections, questions):
     par(subject or "تفريغ المحاضرة", 16, True, "1F3A8A", 12)
     for sec in sections:
         par(sec["title"], 15, True, "1F3A8A", 2)
-        par(sec["time"], 10, False, "666666", 6)
         for kind, payload in sec["blocks"]:
             if kind == "table":
                 table(payload)
@@ -1808,7 +1810,7 @@ def build_pdf(subject, sections, questions):
             pdf.setFont(font, size)
             pdf.drawString(x, y, group)
 
-    def paragraph(text, size=11.5, bold=False, color=(0, 0, 0), after=6, indent=0, bullet=False):
+    def paragraph(text, size=13, bold=False, color=(0, 0, 0), after=6, indent=0, bullet=False):
         lead = size * 1.75
         lines = wrap(text, size, usable - indent - (14 if bullet else 0), bold)
         for k, line in enumerate(lines):
@@ -1825,7 +1827,7 @@ def build_pdf(subject, sections, questions):
     def table(rows):
         cols = max(len(r) for r in rows)
         col_w = usable / cols
-        size, pad = 10, 5
+        size, pad = 11.5, 5
         lead = size * 1.6
         for r, row in enumerate(rows):
             cells = [wrap(row[c] if c < len(row) else "", size, col_w - 2 * pad, r == 0) for c in range(cols)]
@@ -1855,7 +1857,7 @@ def build_pdf(subject, sections, questions):
     for sec in sections:
         ensure(60)
         paragraph(sec["title"], 14, True, blue, 0)
-        paragraph(sec["time"], 9.5, False, (.4, .4, .4), 6)
+        state["y"] -= 4
         for kind, payload in sec["blocks"]:
             if kind == "table":
                 table(payload)
@@ -1904,7 +1906,7 @@ def _enhanced_body(job_id):
         return
     data = path.read_bytes()
     st.audio(data, format="audio/mpeg")
-    st.download_button("⬇ تنزيل التسجيل المنقّى", data, file_name="naqi_clean.mp3", mime="audio/mpeg", key="dl_clean")
+    st.download_button("⬇ تنزيل التسجيل المنقّى", data, file_name="naqi_clean.mp3", mime="audio/mpeg", key=f"dl_clean_{job_id}")
 
 
 def enhanced_section(job_id):
@@ -1931,9 +1933,6 @@ def show_results(job_id):
         st.error("تعذّر عرض هذه النتيجة. اضغط «تحليل جديد» ثم ارفع التسجيل من جديد.")
         with st.expander("التفاصيل التقنية"):
             st.code(repr(error))
-    if st.button("🔄 تحليل جديد", key="new_analysis"):
-        st.session_state["clear_job"] = True
-        st.rerun()
 
 
 # ---------------- الصفحة ----------------
@@ -2009,95 +2008,159 @@ def set_job_cookie(value):
         pass
 
 
+import hashlib
+
+
+def parse_ids(raw):
+    return [i for i in str(raw or "").split("-") if JOB_ID_RE.fullmatch(i)][:MAX_FILES]
+
+
 try:
-    cookie_id = st.context.cookies.get("naqi_job")
+    cookie_raw = st.context.cookies.get("naqi_job")
 except Exception:
-    cookie_id = None
+    cookie_raw = None
 if st.session_state.pop("clear_job", False):
-    st.session_state["ignore_cookie"] = cookie_id or ""
+    st.session_state["ignore_cookie"] = cookie_raw or ""
+    st.session_state.pop("job_ids", None)
+    st.session_state.pop("active_clip", None)
     if "job" in st.query_params:
         del st.query_params["job"]
     set_job_cookie(None)
-    cookie_id = None
-if cookie_id and cookie_id == st.session_state.get("ignore_cookie"):
-    cookie_id = None  # الكوكي القديم يبقى في اتصال الصفحة الحالية رغم مسحه
-url_id = st.query_params.get("job")
-job_id = url_id or cookie_id
-job = get_job(JOBS, job_id)
-if url_id and job is None:
-    st.warning("هذه النتيجة لم تعد محفوظة (تُحذف بعد ساعتين أو عند إعادة تشغيل الخدمة). ارفع التسجيل من جديد.")
-    del st.query_params["job"]
-if job is None and cookie_id:
+    cookie_raw = None
+if cookie_raw and cookie_raw == st.session_state.get("ignore_cookie"):
+    cookie_raw = None  # الكوكي القديم يبقى في اتصال الصفحة الحالية رغم مسحه
+
+url_raw = st.query_params.get("job")
+job_ids = st.session_state.get("job_ids") or parse_ids(url_raw) or parse_ids(cookie_raw)
+jobs_now = [j for j in (get_job(JOBS, i) for i in job_ids) if j is not None]
+if (url_raw or cookie_raw) and not jobs_now:
+    if url_raw:
+        st.warning("هذه النتيجة لم تعد محفوظة (تُحذف بعد ساعتين أو عند إعادة تشغيل الخدمة). ارفع التسجيل من جديد.")
+        del st.query_params["job"]
     set_job_cookie(None)  # كوكي قديم لنتيجة لم تعد موجودة
-elif job is not None and cookie_id != job["id"]:
-    set_job_cookie(job["id"])
-busy = bool(job and job["status"] == "running")
+
+
+def remember_jobs(ids):
+    st.session_state["job_ids"] = ids
+    packed = "-".join(ids)
+    st.query_params["job"] = packed  # الأرقام في الرابط تعيد النتائج بعد التحديث
+    set_job_cookie(packed)
+
+
+if jobs_now and "-".join(j["id"] for j in jobs_now) != (cookie_raw or ""):
+    remember_jobs([j["id"] for j in jobs_now])
+
+
+def file_info(audio_file):
+    """بيانات الملف تُحسب مرة واحدة: الحجم والمدة وبصمة المحتوى (لكشف الملف المكرر)."""
+    key = f"{audio_file.name}|{audio_file.size}"
+    cache = st.session_state.setdefault("finfo", {})
+    if key in cache:
+        return cache[key]
+    data = audio_file.getvalue()
+    try:
+        duration = get_audio_duration(data, audio_file.name)
+    except Exception:
+        duration = None
+    cache[key] = {
+        "key": key, "name": audio_file.name, "size_mb": len(data) / (1024 * 1024), "duration": duration,
+        "fkey": hashlib.md5(data).hexdigest(),
+    }
+    return cache[key]
+
 
 with st.container(key="upload_card"):
     st.markdown(UPLOAD_HEAD, unsafe_allow_html=True)
     # بلا فلتر للصيغ: نفحص الصيغة بأنفسنا ونُظهر رسالة واضحة (رفض Streamlit الصامت كان يخفي السبب)
-    audio_file = st.file_uploader("اختيار التسجيل الصوتي", label_visibility="collapsed")
+    audio_files = st.file_uploader(
+        "اختيار التسجيلات الصوتية", label_visibility="collapsed", accept_multiple_files=True
+    )
     st.markdown(UPLOAD_FOOT, unsafe_allow_html=True)
 
-subject = st.text_input(
-    "اسم المادة (اختياري)"
-)
+subject = st.text_input("اسم المادة (اختياري)")
 
-ready = False
-info = None
-suffix = ""
-if audio_file:
+started = {j.get("fkey") for j in jobs_now if j.get("fkey")}
+ready_files, seen, total_mb = [], set(), 0.0
+for index, audio_file in enumerate(audio_files or []):
     suffix = Path(audio_file.name).suffix.lower()
-    info = current_file_info(audio_file)
+    info = file_info(audio_file)
     duration_label = fmt(info["duration"]) if info["duration"] else "غير معروفة"
+    name = html.escape(info["name"])
+    meta = f'{info["size_mb"]:.1f} MB · {duration_label}'
+    problem = None
+    if index >= MAX_FILES:
+        problem = f"تجاوزتَ الحد ({MAX_FILES} ملفات). سيُتجاهل هذا الملف."
+    elif suffix not in MIME:
+        problem = f"صيغة الملف ({suffix or 'غير معروفة'}) غير مدعومة. الصيغ المدعومة: {FORMATS_TEXT}"
+    elif info["size_mb"] > MAX_MB:
+        problem = f"حجم الملف يتجاوز الحد الأقصى ({MAX_MB} MB). قصّ التسجيل أو اضغطه."
+    elif info["duration"] and info["duration"] > MAX_MINUTES * 60:
+        problem = f"مدة التسجيل {fmt(info['duration'])} تتجاوز الحد الأقصى. اختر تسجيلاً أقصر."
+    elif info["fkey"] in started:
+        problem = "هذا الملف مرفوع ومحلَّل من قبل. اختر ملفاً آخر."
+    elif info["fkey"] in seen:
+        problem = "هذا الملف مرفوع أكثر من مرة في القائمة، سيُحلَّل مرة واحدة فقط. اختر ملفاً آخر."
+    elif total_mb + info["size_mb"] > MAX_TOTAL_MB:
+        problem = f"مجموع حجم الملفات يتجاوز {MAX_TOTAL_MB} MB. ارفع هذا الملف في دفعة لاحقة."
+    if problem:
+        st.markdown(
+            f'<div class="file-chip"><span class="ok" style="color:#ffb347">⚠ {html.escape(problem)}</span>'
+            f'🎵 <b>{name}</b> · {meta}</div>',
+            unsafe_allow_html=True,
+        )
+        continue
+    seen.add(info["fkey"])
+    total_mb += info["size_mb"]
+    ready_files.append((audio_file, suffix, info))
     st.markdown(
-        f'<div class="file-chip"><span class="ok">✅ تم استلام الملف</span>'
-        f'🎵 <b>{html.escape(info["name"])}</b> · {info["size_mb"]:.1f} MB · {duration_label}</div>',
+        f'<div class="file-chip"><span class="ok">✅ تم استلام الملف</span>🎵 <b>{name}</b> · {meta}</div>',
         unsafe_allow_html=True,
     )
-    if suffix not in MIME:
-        st.error(f"صيغة الملف ({suffix or 'غير معروفة'}) غير مدعومة. الصيغ المدعومة: {FORMATS_TEXT}")
-    elif info["size_mb"] > MAX_MB:
-        st.error(f"حجم الملف يتجاوز الحد الأقصى ({MAX_MB} MB). قصّ التسجيل أو اضغطه.")
-    elif info["duration"] and info["duration"] > MAX_MINUTES * 60:
-        st.error(
-            f"مدة التسجيل {fmt(info['duration'])}، والحد الأقصى في النسخة الحالية "
-            f"{MAX_MINUTES} دقيقة. اختر تسجيلاً أقصر."
-        )
-    else:
-        ready = True
-        if suffix == ".wav" and info["size_mb"] > 15:
-            st.info("ملف WAV غير مضغوط وحجمه كبير. تحويله إلى MP3 أو M4A قبل الرفع يجعل رفعه أسرع بعدة أضعاف.")
-else:
-    st.session_state.pop("file_info", None)
+    if suffix == ".wav" and info["size_mb"] > 15:
+        st.info("ملف WAV غير مضغوط وحجمه كبير. تحويله إلى MP3 أو M4A قبل الرفع يجعل رفعه أسرع بعدة أضعاف.")
 
 run_analysis = st.button(
-    "💧 ابدأ تنقية المحاضرة", type="primary", disabled=not ready or busy
+    "💧 ابدأ تنقية المحاضرة" if len(ready_files) <= 1 else f"💧 ابدأ تنقية {len(ready_files)} محاضرات",
+    type="primary", disabled=not ready_files,
 )
 
-if run_analysis and ready:
+if run_analysis and ready_files:
     st.session_state.pop("active_clip", None)
-    job_id = start_job(
-        JOBS, client, audio_file.getvalue(), audio_file.name, suffix, subject, info["duration"]
-    )
-    st.query_params["job"] = job_id  # الرقم في الرابط يعيد النتيجة بعد التحديث
-    set_job_cookie(job_id)
-    job = JOBS[job_id]
+    ids = [j["id"] for j in jobs_now]
+    for audio_file, suffix, info in ready_files:
+        ids.append(start_job(
+            JOBS, client, audio_file.getvalue(), audio_file.name, suffix, subject,
+            info["duration"], fkey=info["fkey"],
+        ))
+    ids = ids[-MAX_FILES:]
+    remember_jobs(ids)
+    jobs_now = [JOBS[i] for i in ids if i in JOBS]
 
-if job:
+
+def show_job(job):
     try:
         if job["status"] == "running":
             job_status_panel(job["id"])
         else:
             show_results(job["id"])
             enhanced_section(job["id"])
-    except Exception as error:
+    except Exception:
         import traceback
 
-        st.error("تعذّر عرض الصفحة. اضغط «تحليل جديد» أو حدّث الصفحة.")
+        st.error("تعذّر عرض هذه النتيجة. اضغط «تحليل جديد» أدناه ثم ارفع التسجيل من جديد.")
         with st.expander("التفاصيل التقنية"):
             st.code(traceback.format_exc())
-        if st.button("🔄 تحليل جديد", key="reset_after_error"):
-            st.session_state["clear_job"] = True
-            st.rerun()
 
+
+if len(jobs_now) == 1:
+    show_job(jobs_now[0])
+elif jobs_now:
+    labels = [f"{n + 1}. {j['name'][:20]}" for n, j in enumerate(jobs_now)]
+    for tab, one in zip(st.tabs(labels), jobs_now):
+        with tab:
+            show_job(one)
+
+if jobs_now:
+    if st.button("🔄 تحليل جديد", key="new_analysis_all"):
+        st.session_state["clear_job"] = True
+        st.rerun()
