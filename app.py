@@ -36,7 +36,7 @@ MAX_ATTEMPTS = 8         # محاولات كل جزء قبل اعتباره فا
 MAX_REQUESTS_AT_ONCE = 8 # أقصى طلبات متزامنة إلى Gemini من كل المستخدمين معاً     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
 JOB_TTL_S = 2 * 3600     # مدة بقاء النتيجة في ذاكرة الخادم
 MAX_JOBS = 30
-MAX_ACTIVE_JOBS = 4       # تحليلات تعمل معاً؛ الباقي ينتظر دوره تلقائياً بلا أخطاء
+MAX_ACTIVE_JOBS = 1       # معالجة تسجيل واحد في كل مرة لتجنب ازدحام عدة تسجيلات مرفوعة دفعة واحدة
 INLINE_LIMIT_MB = 18     # أقل من هذا الحجم يُرسل مباشرة بلا خطوة رفع منفصلة (أسرع)
 MIME = {
     ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
@@ -975,7 +975,8 @@ bdi { unicode-bidi: isolate; display: inline-block; max-width: 100%; }
 .st-key-upload_card:hover { box-shadow: 0 0 34px rgba(79,216,255,.65), inset 0 0 36px rgba(79,216,255,.16); }
 .up-head, .stMarkdown .up-head { text-align: center !important; display: flex; flex-direction: column; align-items: center; width: 100%; }
 .stMarkdown .up-head h2, .stMarkdown .up-head p { text-align: center !important; width: 100%; margin-left: auto; margin-right: auto; }
-.up-head .pill { align-self: center; }
+.up-head .format-row { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: center; gap: .35rem; width: 100%; }
+.up-head .format-row .pill { align-self: auto; margin: .2rem .15rem .8rem; }
 .up-head svg { filter: drop-shadow(0 0 14px rgba(90,170,255,.6)); }
 .up-head h2 { color: #fff; font-size: 1.7rem; font-weight: 800; margin: .5rem 0 .25rem; padding: 0; line-height: 1.4; }
 .up-head p { color: #aebfe6; font-weight: 400; opacity: .8; margin: 0 0 .9rem; font-size: .88rem; }
@@ -1128,8 +1129,9 @@ HEADER = (
 UPLOAD_HEAD = (
     f'<div class="up-head">{CLOUD_ICON}<h2>ارفع تسجيلاتك الصوتية هنا</h2>'
     '<p>يمكنك اختيار خمسة ملفات أو أكثر دفعة واحدة</p>'
+    '<div class="format-row">'
     f'<span class="pill">M4A {NOTE_ICON}</span><span class="pill">WAV {BARS_ICON}</span>'
-    f'<span class="pill">MP3 {NOTE_ICON}</span></div>'
+    f'<span class="pill">MP3 {NOTE_ICON}</span></div></div>'
 )
 UPLOAD_FOOT = (
     f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجا</div>'
@@ -2056,11 +2058,13 @@ def save_batch_ids(job_ids):
     unique_ids = list(dict.fromkeys(job_ids))
     st.session_state["batch_job_ids"] = unique_ids
     if unique_ids:
-        st.query_params["jobs"] = ",".join(unique_ids)
-    elif "jobs" in st.query_params:
-        del st.query_params["jobs"]
-    if "job" in st.query_params:
-        del st.query_params["job"]
+        ids_value = ",".join(unique_ids)
+        st.query_params["jobs"] = ids_value
+        st.query_params["job"] = unique_ids[-1]  # نسخة احتياطية متوافقة مع رابط النتيجة المفردة
+    else:
+        for param in ("jobs", "job"):
+            if param in st.query_params:
+                del st.query_params[param]
     set_batch_cookie(",".join(unique_ids))
 
 
@@ -2073,9 +2077,11 @@ except Exception:
 
 url_batch = st.query_params.get("jobs", "")
 legacy_url = st.query_params.get("job")
-restored_ids = valid_job_ids(url_batch) or valid_job_ids(cookie_batch)
+restored_ids = valid_job_ids(url_batch)
 if not restored_ids:
-    restored_ids = valid_job_ids(legacy_url or legacy_cookie)
+    restored_ids = valid_job_ids(cookie_batch)
+if not restored_ids:
+    restored_ids = valid_job_ids(legacy_url) or valid_job_ids(legacy_cookie)
 
 if "batch_job_ids" not in st.session_state:
     st.session_state["batch_job_ids"] = restored_ids
@@ -2095,6 +2101,8 @@ for saved_id in batch_job_ids:
         uploaded_audio_hashes.setdefault(saved_job["fingerprint"], saved_job.get("name", "تسجيل سابق"))
 
 if batch_job_ids != st.session_state.get("batch_job_ids", []):
+    save_batch_ids(batch_job_ids)
+elif batch_job_ids and not st.query_params.get("jobs"):
     save_batch_ids(batch_job_ids)
 
 st.session_state.setdefault("upload_widget_version", 0)
