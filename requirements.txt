@@ -2,3 +2,5 @@ streamlit>=1.40
 google-genai
 mutagen
 imageio-ffmpeg
+python-docx
+reportlab
