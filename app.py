@@ -23,8 +23,8 @@ FALLBACK_MODEL = os.environ.get("NAQI_FALLBACK_MODEL", "gemini-3.6-flash")
 FALLBACK_MODEL_2 = os.environ.get("NAQI_FALLBACK_MODEL_2", "gemini-2.5-flash")
 FALLBACK_MODEL_3 = os.environ.get("NAQI_FALLBACK_MODEL_3", "gemini-2.5-flash-lite")
 MODELS = list(dict.fromkeys(m for m in (MODEL, FALLBACK_MODEL, FALLBACK_MODEL_2, FALLBACK_MODEL_3) if m))
-MAX_MB = 25
-MAX_MINUTES = 60
+MAX_MB = 100
+MAX_MINUTES = 180
 MAX_RETRIES = 7
 TIMEOUT_MS = 120_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
 JOB_DEADLINE_S = 300     # أقصى انتظار للمحاولة الأولى (ليس الزمن المعتاد)
@@ -34,7 +34,8 @@ MAX_PARALLEL = 6         # أقصى عدد أجزاء تُرسل معاً
 MAX_ATTEMPTS = 8         # محاولات كل جزء قبل اعتباره فاشلاً
 MAX_REQUESTS_AT_ONCE = 8 # أقصى طلبات متزامنة إلى Gemini من كل المستخدمين معاً     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
 JOB_TTL_S = 2 * 3600     # مدة بقاء النتيجة في ذاكرة الخادم
-MAX_JOBS = 20
+MAX_JOBS = 30
+MAX_ACTIVE_JOBS = 4       # تحليلات تعمل معاً؛ الباقي ينتظر دوره تلقائياً بلا أخطاء
 INLINE_LIMIT_MB = 18     # أقل من هذا الحجم يُرسل مباشرة بلا خطوة رفع منفصلة (أسرع)
 MIME = {
     ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
@@ -63,6 +64,10 @@ Use "" as the transcript of side-talk segments.
 TERMS: every medical or technical term you hear must be written, in the transcript, titles and questions,
 exactly as (English term: Arabic meaning), for example (Cholecystitis: التهاب المرارة). English letters
 may appear ONLY inside such parentheses.
+Spell every English or Latin term in its standard medical spelling, and give the Arabic equivalent used in
+standard Arabic medical dictionaries (for example medial: إنسي, lateral: وحشي, proximal: قريب, distal: بعيد,
+dorsal: ظهري, ventral: بطني, anterior: أمامي, posterior: خلفي). Never translate an anatomical or clinical term
+literally or by its everyday meaning. If you are unsure of a term, write the closest standard term.
 DIRECTION: all text is Arabic, right-to-left. Never start a sentence, a line or a title with English
 letters and never write English sentences.
 CONSTRAINTS:
@@ -89,6 +94,7 @@ def get_runtime():
     return {
         "gate": threading.BoundedSemaphore(MAX_REQUESTS_AT_ONCE),
         "ffmpeg": threading.BoundedSemaphore(2),
+        "slots": threading.BoundedSemaphore(MAX_ACTIVE_JOBS),
         "cool": {},
         "dead": set(),
     }
@@ -123,6 +129,74 @@ def get_audio_duration(audio_bytes, filename):
     finally:
         if temp_path and os.path.exists(temp_path):
             os.remove(temp_path)
+
+
+
+GLOSSARY = {
+    "medial": "إنسي", "lateral": "وحشي", "median": "ناصف (متوسط)", "anterior": "أمامي", "posterior": "خلفي",
+    "superior": "علوي", "inferior": "سفلي", "proximal": "قريب (دانٍ)", "distal": "بعيد (قاصٍ)",
+    "dorsal": "ظهري", "ventral": "بطني", "cranial": "قحفي (نحو الرأس)", "caudal": "ذنبي (نحو الذيل)",
+    "superficial": "سطحي", "deep": "عميق", "ipsilateral": "على الجانب نفسه", "contralateral": "على الجانب المقابل",
+    "bilateral": "ثنائي الجانب", "unilateral": "أحادي الجانب", "sagittal": "سهمي", "coronal": "إكليلي",
+    "transverse": "مستعرض", "axial": "محوري", "palmar": "راحي", "plantar": "أخمصي", "volar": "راحي",
+    "visceral": "حشوي", "parietal": "جداري", "peripheral": "محيطي", "central": "مركزي",
+    "afferent": "وارد", "efferent": "صادر", "flexion": "ثني", "extension": "بسط", "abduction": "تبعيد",
+    "adduction": "تقريب", "rotation": "دوران", "supination": "استلقاء (راحة اليد للأعلى)",
+    "pronation": "كبّ (راحة اليد للأسفل)", "inversion": "قلب للداخل", "eversion": "قلب للخارج",
+    "anastomosis": "مفاغرة", "ischemia": "إقفار", "hypoxia": "نقص الأكسجة", "necrosis": "نخر",
+    "infarction": "احتشاء", "inflammation": "التهاب", "edema": "وذمة", "hyperplasia": "فرط تنسج",
+    "hypertrophy": "تضخم", "atrophy": "ضمور", "dysplasia": "خلل تنسج", "metaplasia": "حؤول",
+    "neoplasia": "تنشؤ", "neoplasm": "ورم", "benign": "حميد", "malignant": "خبيث", "metastasis": "نقيلة",
+    "etiology": "مسببات المرض", "pathogenesis": "آلية حدوث المرض", "prognosis": "إنذار (مآل المرض)",
+    "diagnosis": "تشخيص", "symptom": "عَرَض", "sign": "علامة", "syndrome": "متلازمة", "acute": "حاد",
+    "chronic": "مزمن", "idiopathic": "مجهول السبب", "congenital": "خلقي", "acquired": "مكتسب",
+    "hemorrhage": "نزف", "thrombosis": "تخثر", "embolism": "صمّة", "hypertension": "فرط ضغط الدم",
+    "hypotension": "هبوط ضغط الدم", "tachycardia": "تسرع القلب", "bradycardia": "بطء القلب",
+    "dyspnea": "ضيق النفس", "cyanosis": "زرقة", "jaundice": "يرقان", "ascites": "استسقاء بريتواني",
+    "cholecystitis": "التهاب المرارة", "hepatitis": "التهاب الكبد", "nephritis": "التهاب الكلية",
+    "gastritis": "التهاب المعدة", "appendicitis": "التهاب الزائدة الدودية", "pneumonia": "ذات الرئة",
+    "anemia": "فقر الدم", "leukocytes": "الكريات البيض", "erythrocytes": "الكريات الحمر",
+    "platelets": "الصفيحات", "antibody": "جسم مضاد", "antigen": "مستضد", "pathology": "علم الأمراض",
+    "physiology": "علم وظائف الأعضاء", "anatomy": "علم التشريح", "histology": "علم الأنسجة",
+    "embryology": "علم الأجنّة", "pharmacology": "علم الأدوية", "epithelium": "ظهارة",
+    "connective tissue": "نسيج ضام", "cartilage": "غضروف", "ligament": "رباط", "tendon": "وتر",
+    "fascia": "لفافة", "synapse": "مشبك عصبي", "neuron": "عصبون", "vein": "وريد", "artery": "شريان",
+    "capillary": "وعاء شعري", "ventricle": "بطين", "atrium": "أذين", "mitral valve": "الصمام التاجي",
+    "aortic valve": "الصمام الأبهري", "aorta": "الأبهر", "vena cava": "الأجوف", "pericardium": "التامور",
+    "pleura": "الجنبة", "peritoneum": "الصفاق (البريتوان)", "diaphragm": "الحجاب الحاجز", "trachea": "الرغامى",
+    "bronchus": "قصبة", "alveolus": "سنخ", "esophagus": "المريء", "duodenum": "العفج (الاثنا عشري)",
+    "jejunum": "الصائم", "ileum": "اللفائفي", "ilium": "الحرقفة", "ileus": "الشلل المعوي (انسداد)", "colon": "القولون",
+    "rectum": "المستقيم", "pancreas": "البنكرياس", "spleen": "الطحال", "kidney": "الكلية", "ureter": "الحالب",
+    "bladder": "المثانة", "urethra": "الإحليل", "uvula": "اللهاة", "femur": "عظم الفخذ", "tibia": "الظنبوب",
+    "fibula": "الشظية", "humerus": "العضد", "radius": "الكعبرة", "ulna": "الزند", "clavicle": "الترقوة",
+    "scapula": "لوح الكتف", "sternum": "القص", "vertebra": "فقرة", "skull": "الجمجمة",
+}
+GLOSS_KEYS = list(GLOSSARY)
+FIX_RE = re.compile(r"\(\s*([A-Za-z][A-Za-z \-']{2,40}?)\s*:\s*([^()\n]*?)\s*\)")
+
+
+def fix_terms(text):
+    """يصحح (English: عربي) من قاموس مثبّت: يُصلح الإملاء (meidal→medial) ويثبّت المقابل العربي المعتمد."""
+    if not text or "(" not in text:
+        return text
+    import difflib
+
+    def one(match):
+        term = match.group(1).strip()
+        key = term.lower()
+        if key not in GLOSSARY:
+            close = difflib.get_close_matches(key, GLOSS_KEYS, n=2, cutoff=0.8)
+            close = [c for c in close if c[0] == key[0]]
+            if len(close) == 1 or (len(close) == 2 and
+                    difflib.SequenceMatcher(None, key, close[0]).ratio()
+                    - difflib.SequenceMatcher(None, key, close[1]).ratio() > 0.04):
+                key = close[0]
+            else:
+                return match.group(0)
+        shown = key.capitalize() if term[:1].isupper() else key
+        return f"({shown}: {GLOSSARY[key]})"
+
+    return FIX_RE.sub(one, text)
 
 
 def validate(data, max_seconds):
@@ -251,7 +325,7 @@ def estimate_seconds(duration, with_tx=True):
     base = 15 + (duration or 300) * 0.06
     if with_tx:
         base *= 1.8
-    return min(300.0, max(20.0, base))
+    return min(300.0, max(20.0, base))  # لجزء واحد
 
 
 def ffmpeg_exe():
@@ -284,7 +358,7 @@ def compress_audio(audio_bytes, suffix, log):
             with RUNTIME["ffmpeg"]:
                 subprocess.run(
                     [exe, "-y", "-v", "error", "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", dst],
-                    check=True, timeout=150, capture_output=True,
+                    check=True, timeout=900, capture_output=True,
                 )
             with open(dst, "rb") as f:
                 out = f.read()
@@ -311,7 +385,7 @@ def split_audio(audio_bytes, duration, log, seg_s=CHUNK_S, force=False):
                 subprocess.run(
                     [exe, "-y", "-v", "error", "-i", src, "-f", "segment", "-segment_time", str(seg_s),
                      "-c", "copy", "-reset_timestamps", "1", os.path.join(tmp, "part_%03d.mp3")],
-                    check=True, timeout=120, capture_output=True,
+                    check=True, timeout=300, capture_output=True,
                 )
             names = sorted(n for n in os.listdir(tmp) if n.startswith("part_"))
             parts = []
@@ -455,7 +529,8 @@ def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=
         first = {
             i: (c[0], c[2], f"[{i + 1}/{total}]" if total > 1 else "", i, total) for i, c in enumerate(chunks)
         }
-        ok1, err1 = run_pass(first, time.time() + JOB_DEADLINE_S, 0, tick)
+        waves = math.ceil(total / MAX_PARALLEL)
+        ok1, err1 = run_pass(first, time.time() + max(JOB_DEADLINE_S, 150 * waves + 120), 0, tick)
 
         pieces = [(chunks[i][1], res) for i, res in ok1.items()]  # (إزاحة بالثواني، (مقاطع، أسئلة))
         last_error = next(iter(err1.values()), "")
@@ -475,7 +550,7 @@ def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=
                     tasks[k] = (pdata, plen, f"[R{rounds}.{k + 1}]", j, len(parts))
                     meta[k] = (pdata, offset + poff, plen)
                     k += 1
-            ok2, err2 = run_pass(tasks, time.time() + RETRY_DEADLINE_S, rounds)
+            ok2, err2 = run_pass(tasks, time.time() + max(RETRY_DEADLINE_S, 60 * len(tasks) + 60), rounds)
             for key, res in ok2.items():
                 pieces.append((meta[key][1], res))
             regions = [meta[key] for key in err2]
@@ -513,6 +588,69 @@ def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=
 
 
 # ---------------- المهام الخلفية (تبقى بعد تحديث الصفحة) ----------------
+
+ENH_FILTER = (
+    "highpass=f=80,lowpass=f=7600,"                                   # Noise Suppression: قص ما خارج نطاق الكلام
+    "afftdn=nr=14:nf=-32:tn=1,"                                       # Noise Reduction: تقليل الضوضاء المستمرة
+    "agate=threshold=0.015:ratio=1.8:attack=15:release=300,"          # كتم الضوضاء بين الكلمات
+    "equalizer=f=2800:t=q:w=1.2:g=3,"                                 # Speech Enhancement: إبراز وضوح الكلام
+    "speechnorm=e=8:r=0.0002:l=1,alimiter=limit=0.95"                 # توحيد مستوى الصوت
+)
+
+
+def enh_path(job, kind):
+    return JOB_DIR / f"{job['id']}.{kind}.mp3"
+
+
+def run_enhance(src_path, out_path, keep=None):
+    exe = ffmpeg_exe()
+    if not exe:
+        raise RuntimeError("ffmpeg غير متوفر")
+    chain = ENH_FILTER
+    if keep:
+        expr = "+".join(f"between(t\\,{a}\\,{b})" for a, b in keep)
+        chain = f"aselect={expr},asetpts=N/SR/TB," + chain
+    with RUNTIME["ffmpeg"]:
+        subprocess.run(
+            [exe, "-y", "-v", "error", "-i", str(src_path), "-vn", "-af", chain,
+             "-ac", "1", "-ar", "24000", "-b:a", "48k", str(out_path)],
+            check=True, timeout=600, capture_output=True,
+        )
+
+
+def relevant_ranges(result):
+    ranges = sorted(
+        (int(sg["start"]), int(sg["end"])) for sg in result.get("segments", []) if sg.get("relevant", True)
+    )
+    merged = []
+    for a, b in ranges:
+        if merged and a <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return [(a, b) for a, b in merged]
+
+
+def make_enhanced(job):
+    """في خيط خلفي بعد انتهاء التحليل: نسخة محسّنة كاملة (للمقاطع) ونسخة منقّاة بلا حديث جانبي."""
+    try:
+        JOB_DIR.mkdir(parents=True, exist_ok=True)
+        src = JOB_DIR / f"{job['id']}.src{job.get('suffix') or '.mp3'}"
+        src.write_bytes(job_audio(job))
+        try:
+            run_enhance(src, enh_path(job, "enh"))
+            keep = relevant_ranges(job["result"])
+            if keep:
+                run_enhance(src, enh_path(job, "clean"), keep)
+            job["enh"] = "ready"
+        finally:
+            src.unlink(missing_ok=True)
+    except Exception as error:
+        job["enh"] = "failed"
+        job["log"].append(f"enhance: {str(error)[:120]}")
+    save_job(job)
+
+
 BUSY_KEYS = ("503", "429", "UNAVAILABLE", "EXHAUSTED", "OVERLOAD", "HIGH DEMAND")
 
 
@@ -523,21 +661,32 @@ def note_log(job, message):
 
 
 def run_job(job, client):
-    """تعمل في خيط خلفي: لا تستخدم st هنا أبداً."""
+    """تعمل في خيط خلفي: لا تستخدم st هنا أبداً. تنتظر دورها إن كانت هناك تحليلات أخرى جارية."""
+    job["stage"] = "queued"
+    RUNTIME["slots"].acquire()
     try:
+        job["started"] = time.time()
+        job["stage"] = "preparing"
         result = process(
-            client, job["audio"], job["suffix"], job["subject"], job["duration"],
+            client, job_audio(job), job["suffix"], job["subject"], job["duration"],
             stage_callback=lambda s: job.update(stage=s),
             progress_callback=lambda d, t: job.update(chunks_done=d, chunks_total=t),
             log_callback=lambda m: note_log(job, m),
         )
     except Exception as error:
         result = {"status": "error", "message": "حدث خطأ غير متوقع.", "detail": str(error)}
+    finally:
+        RUNTIME["slots"].release()
     result["subject"] = job["subject"]
     job["result"] = result
     job["status"] = "done" if result["status"] == "ok" else "error"
     job["finished"] = time.time()
     save_job(job)
+    if result["status"] == "ok":
+        job["enh"] = "pending"
+        threading.Thread(target=make_enhanced, args=(job,), daemon=True).start()
+    else:
+        job["enh"] = "none"
     if (JOB_DIR / f"{job['id']}.audio").exists():
         job["audio"] = None  # الصوت محفوظ على القرص: نحرر الذاكرة
 
@@ -581,6 +730,8 @@ def get_job(jobs, job_id):
             "detail": "server restarted while the job was running",
             "subject": meta.get("subject", ""),
         }
+    if meta.get("enh") == "pending" or meta.get("enh") == "ready":
+        meta["enh"] = "ready" if enh_path(meta, "enh").exists() else "failed"
     jobs[job_id] = meta
     return meta
 
@@ -607,13 +758,15 @@ def start_job(jobs, client, audio_bytes, name, suffix, subject, duration, with_t
     job_id = uuid.uuid4().hex[:12]
     job = {
         "id": job_id, "name": name, "suffix": suffix, "subject": subject.strip(),
-        "duration": duration, "audio": audio_bytes, "with_tx": with_tx,
+        "duration": duration, "audio": None, "with_tx": with_tx,
         "mime": MIME.get(suffix, "audio/mpeg"),
-        "status": "running", "stage": "preparing", "log": [],
+        "status": "running", "stage": "queued", "log": [],
         "created": time.time(), "result": None,
     }
     jobs[job_id] = job
-    save_job(job, with_audio=True)
+    JOB_DIR.mkdir(parents=True, exist_ok=True)
+    (JOB_DIR / f"{job_id}.audio").write_bytes(audio_bytes)  # على القرص لا في الذاكرة: يتحمل ملفات كثيرة وكبيرة
+    save_job(job)
     threading.Thread(target=run_job, args=(job, client), daemon=True).start()
     return job_id
 
@@ -818,8 +971,18 @@ div[data-testid="stTextInputRootElement"] [data-baseweb="base-input"], div[data-
 div[data-testid="stTextInput"] input { color: #fff !important; -webkit-text-fill-color: #fff !important; caret-color: #4fd8ff;
   background: transparent !important; padding-left: 7.5rem; font-weight: 500; }
 div[data-testid="stTextInput"] input::placeholder { color: #8fa4d4 !important; -webkit-text-fill-color: #8fa4d4 !important; opacity: 1; }
-div[data-testid="InputInstructions"] { position: absolute !important; left: 10px; right: auto; top: 50%; bottom: auto; transform: translateY(-50%);
-  font-size: .7rem; color: #8fa4d4; pointer-events: none; direction: ltr; white-space: nowrap; }
+div[data-testid="InputInstructions"] { display: none !important; }
+div[data-testid="stTextInputRootElement"]::after { content: "Press Enter to apply"; position: absolute; left: 12px; top: 50%;
+  transform: translateY(-50%); font-size: .72rem; color: #8fa4d4; pointer-events: none; direction: ltr; white-space: nowrap;
+  opacity: 0; transition: opacity .15s; line-height: 1; }
+div[data-testid="stTextInputRootElement"]:focus-within::after { opacity: 1; }
+/* انقطاع الإنترنت: تبقى الصفحة ظاهرة وقابلة للتصفح والقراءة بدل أن تبهت أو تُخفى */
+[data-stale="true"], .stale-element, [data-testid="stale-element"] { opacity: 1 !important; filter: none !important; transition: none !important; }
+[data-testid="stConnectionStatus"] { position: fixed !important; top: auto !important; bottom: 10px !important; left: 10px !important;
+  right: auto !important; z-index: 50; background: rgba(15,27,74,.92); border: 1px solid rgba(79,216,255,.4); border-radius: 12px;
+  padding: .3rem .8rem; font-size: .8rem; }
+.stApp, [data-testid="stAppViewContainer"], section.main { pointer-events: auto !important; overflow-y: auto; }
+.enh-list { margin: .2rem 0 .6rem; color: #cfe0ff; line-height: 2; }
 .file-chip { background: rgba(255,255,255,.06); border: 1px solid rgba(79,216,255,.35); border-radius: 16px;
   padding: .7rem 1rem; margin: .4rem 0 .8rem; color: #dbe7ff; font-size: .95rem; unicode-bidi: plaintext; }
 .file-chip .ok { color: #5df0c0; font-weight: 700; display: block; margin-bottom: .15rem; }
@@ -942,7 +1105,7 @@ UPLOAD_HEAD = (
     f'<span class="pill">MP3 {NOTE_ICON}</span></div>'
 )
 UPLOAD_FOOT = (
-    f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجابايت و{MAX_MINUTES} دقيقة</div>'
+    f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجا</div>'
 )
 FOOTER = ""
 
@@ -951,13 +1114,15 @@ def job_percent(job):
     """نسبة تقديرية: تتقدم مع الزمن وتقفز عند اكتمال كل جزء. لا تتجمد عند 90."""
     if job["status"] != "running":
         return 100
-    elapsed = time.time() - job["created"]
+    if job["stage"] == "queued":
+        return 0
+    elapsed = time.time() - (job.get("started") or job["created"])
     if job["stage"] == "preparing":
         return min(10, int(elapsed * 3))
     total = job.get("chunks_total") or 1
     done = job.get("chunks_done") or 0
     chunk_len = min(job.get("duration") or CHUNK_S, CHUNK_S)
-    expected = estimate_seconds(chunk_len, True)
+    expected = estimate_seconds(chunk_len, True) * math.ceil(total / MAX_PARALLEL)
     by_time = 10 + 80 * (1 - math.exp(-elapsed / expected))
     by_done = 10 + 85 * done / total
     crawl = 9 * (1 - math.exp(-max(0.0, elapsed - 2 * expected) / (3 * expected)))
@@ -981,17 +1146,15 @@ def fill_drop(percent):
     )
 
 
-def steps_html(active, percent=0, busy=False):
+def steps_html(active, percent=0, queued=False):
     done0 = active > 0
     c0 = CHECK_ICON if done0 else ARROW_ICON
     cls0 = "" if done0 else "on"
     cls1 = "wave" + ("" if active >= 1 else " dim")
-    if busy:
-        note = "الخدمة مشغولة قليلاً الآن، نعيد المحاولة تلقائياً ولن تفقد شيئاً..."
-    elif percent >= 90:
-        note = "نوشك على الانتهاء..."
+    if queued:
+        note = "هناك ملفات أخرى قيد التحليل الآن، وسيبدأ تحليل ملفك تلقائياً."
     else:
-        note = ""
+        note = "نوشك على الانتهاء..." if percent >= 90 else ""
     return (
         '<div class="prog"><div class="prog-row">'
         f'<div class="p-main"><div class="p-title"><span>جاري تحليل المحاضرة...</span><b>{percent}%</b></div>'
@@ -1054,11 +1217,18 @@ def job_audio(job):
 
 def play_clip(job, start, end=None):
     """تشغيل مقطع محدد (من start إلى end) من الصوت الأصلي."""
-    audio = job_audio(job)
+    mime = job["mime"]
+    audio = None
+    if job.get("enh") == "ready":
+        try:
+            audio, mime = enh_path(job, "enh").read_bytes(), "audio/mpeg"  # النسخة المحسّنة بنفس التوقيت
+        except OSError:
+            audio = None
+    audio = audio or job_audio(job)
     if not audio:
         st.warning("الصوت الأصلي لم يعد متاحاً. ارفع التسجيل من جديد.")
         return
-    kwargs = {"format": job["mime"], "start_time": int(start)}
+    kwargs = {"format": mime, "start_time": int(start)}
     if end:
         kwargs["end_time"] = int(end)
     try:
@@ -1082,9 +1252,8 @@ def job_status_panel(job_id):
     if job["status"] != "running":
         st.rerun()
         return
-    active = {"preparing": 0, "analyzing": 1, "complete": 2}.get(job["stage"], 0)
-    busy = time.time() - job.get("busy_at", 0) < 25
-    st.markdown(steps_html(active, job_percent(job), busy), unsafe_allow_html=True)
+    active = {"queued": 0, "preparing": 0, "analyzing": 1, "complete": 2}.get(job["stage"], 0)
+    st.markdown(steps_html(active, job_percent(job), job["stage"] == "queued"), unsafe_allow_html=True)
 
 
 def normalize_result(result):
@@ -1106,7 +1275,7 @@ def normalize_result(result):
             confidence = 0.5
         segments.append({
             "start": start, "end": max(end, start + 1), "relevant": relevant, "confidence": confidence,
-            "title": title or ("موضوع المحاضرة" if relevant else "حديث جانبي"), "transcript": text,
+            "title": fix_terms(title) or ("موضوع المحاضرة" if relevant else "حديث جانبي"), "transcript": fix_terms(text),
         })
     questions = []
     for q in result.get("questions") or []:
@@ -1116,7 +1285,7 @@ def normalize_result(result):
             continue
         questions.append({
             "time": stamp, "end": int(q.get("end") or stamp + 60),
-            "text": str(q.get("text") or ""), "answer": str(q.get("answer") or ""),
+            "text": fix_terms(str(q.get("text") or "")), "answer": fix_terms(str(q.get("answer") or "")),
         })
     return {**result, "segments": segments, "questions": questions, "missing": result.get("missing") or []}
 
@@ -1146,6 +1315,19 @@ def _render_results(job_id):
     side_pct = round(100 * (total - useful) / total) if total else 0
 
     st.markdown('<div class="section-title">💧 نتيجة التنقية</div>', unsafe_allow_html=True)
+    payload = json.dumps(result, ensure_ascii=False)
+    subject = job.get("subject") or ""
+    col_a, col_b = st.columns(2)
+    try:
+        with col_a:
+            st.download_button("⬇ تنزيل التفريغ Word", build_export("docx", subject, payload),
+                               file_name="naqi_transcript.docx", key="dl_docx",
+                               mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        with col_b:
+            st.download_button("⬇ تنزيل التفريغ PDF", build_export("pdf", subject, payload),
+                               file_name="naqi_transcript.pdf", mime="application/pdf", key="dl_pdf")
+    except Exception as error:
+        st.caption(f"تعذّر تجهيز ملف التصدير: {error}")
     st.markdown(f'<div class="res-file">🎵 {html.escape(job["name"])}</div>', unsafe_allow_html=True)
     st.markdown(
         stats_html([
@@ -1199,6 +1381,489 @@ def _render_results(job_id):
             play_clip(job, q["time"], q["end"])
 
 
+
+# ---------------- التصدير: Word و PDF (عربي من اليمين لليسار) ----------------
+import unicodedata
+from io import BytesIO
+
+INLINE_RE = re.compile(r"\*\*(.+?)\*\*|(\([A-Za-z][^()\n]*\))")
+NBSP = " "
+
+
+def parse_blocks(text):
+    """يحوّل Markdown البسيط إلى كتل: فقرة، نقطة، جدول."""
+    lines = [ln.rstrip() for ln in (text or "").replace("\r", "").split("\n")]
+    blocks, i = [], 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if not line:
+            i += 1
+        elif line.startswith("|"):
+            rows = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+                if not all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+                    rows.append(cells)
+                i += 1
+            if rows:
+                blocks.append(("table", rows))
+        elif re.match(r"^([-*•]|\d+[.)])\s+", line):
+            blocks.append(("li", re.sub(r"^([-*•]|\d+[.)])\s+", "", line)))
+            i += 1
+        else:
+            blocks.append(("p", line))
+            i += 1
+    return blocks
+
+
+def inline_parts(text):
+    """يقسم النص إلى (نص، غامق، مصطلح). المصطلح الإنجليزي كتلة واحدة لا تنقسم بين سطرين."""
+    parts, pos = [], 0
+    for m in INLINE_RE.finditer(text):
+        if m.start() > pos:
+            parts.append((text[pos:m.start()], False, False))
+        if m.group(1) is not None:
+            parts.append((m.group(1), True, False))
+        else:
+            parts.append((m.group(2).replace(" ", NBSP).replace("(", "(\u2060", 1).replace(")", "\u2060)"), False, True))
+        pos = m.end()
+    if pos < len(text):
+        parts.append((text[pos:], False, False))
+    return parts
+
+
+def export_sections(job, result):
+    """البيانات المشتركة للتصدير: عنوان ثم مقاطع مهمة ثم أسئلة."""
+    result = normalize_result(result)
+    sections = []
+    for item in result["segments"]:
+        if item["relevant"]:
+            sections.append({
+                "title": item["title"], "time": f'من {fmt(item["start"])} إلى {fmt(item["end"])}',
+                "blocks": parse_blocks(item["transcript"]),
+            })
+    questions = [{"time": fmt(q["time"]), "text": q["text"], "answer": q["answer"]} for q in result["questions"]]
+    return (job.get("subject") or "").strip(), sections, questions
+
+
+# ----- Word -----
+def build_docx(subject, sections, questions):
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt, RGBColor
+
+    doc = Document()
+    normal = doc.styles["Normal"]
+    normal.font.name = "Arial"
+    normal.font.size = Pt(12)
+    rpr = normal.element.get_or_add_rPr()
+    rfonts = rpr.find(qn("w:rFonts"))
+    if rfonts is None:
+        rfonts = OxmlElement("w:rFonts")
+        rpr.append(rfonts)
+    for attr in ("w:ascii", "w:hAnsi", "w:cs"):
+        rfonts.set(qn(attr), "Arial")
+    szcs = OxmlElement("w:szCs")
+    szcs.set(qn("w:val"), "24")
+    rpr.append(szcs)
+
+    def rtl_par(par):
+        ppr = par._p.get_or_add_pPr()
+        ppr.append(OxmlElement("w:bidi"))
+        return par
+
+    def add_runs(par, text, size=None, bold_all=False, color=None):
+        for chunk, bold, is_term in inline_parts(text):
+            run = par.add_run(chunk)
+            run.font.rtl = not is_term
+            run.font.bold = bold or bold_all
+            if bold or bold_all:
+                run._r.get_or_add_rPr().append(OxmlElement("w:bCs"))
+            if size:
+                run.font.size = Pt(size)
+                szc = OxmlElement("w:szCs")
+                szc.set(qn("w:val"), str(int(size * 2)))
+                run._r.get_or_add_rPr().append(szc)
+            if color:
+                run.font.color.rgb = RGBColor.from_string(color)
+
+    def par(text, size=None, bold=False, color=None, space_after=6, style=None):
+        p = rtl_par(doc.add_paragraph(style=style))
+        p.paragraph_format.space_after = Pt(space_after)
+        add_runs(p, text, size, bold, color)
+        return p
+
+    def shade(cell, fill):
+        tcpr = cell._tc.get_or_add_tcPr()
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:val"), "clear")
+        shd.set(qn("w:color"), "auto")
+        shd.set(qn("w:fill"), fill)
+        tcpr.append(shd)
+
+    def table(rows):
+        cols = max(len(r) for r in rows)
+        tbl = doc.add_table(rows=len(rows), cols=cols)
+        tbl.style = "Table Grid"
+        tblpr = tbl._tbl.tblPr
+        tblpr.append(OxmlElement("w:bidiVisual"))
+        for r, row in enumerate(rows):
+            for c in range(cols):
+                cell = tbl.cell(r, c)
+                cell.text = ""
+                p = rtl_par(cell.paragraphs[0])
+                add_runs(p, row[c] if c < len(row) else "", 11, bold_all=(r == 0))
+                if r == 0:
+                    shade(cell, "DCE9FF")
+        doc.add_paragraph()
+
+    par("NAQI — نَقِيّ", 22, True, "1F3A8A")
+    par(subject or "تفريغ المحاضرة", 16, True, "1F3A8A", 12)
+    for sec in sections:
+        par(sec["title"], 15, True, "1F3A8A", 2)
+        par(sec["time"], 10, False, "666666", 6)
+        for kind, payload in sec["blocks"]:
+            if kind == "table":
+                table(payload)
+            elif kind == "li":
+                par("• " + payload, space_after=3)
+            else:
+                par(payload)
+    if questions:
+        par("الأسئلة المطروحة في المحاضرة", 15, True, "1F3A8A", 6)
+        for q in questions:
+            par(f'{q["text"]} ({q["time"]})', bold=True, space_after=2)
+            par(q["answer"], space_after=8)
+    out = BytesIO()
+    doc.save(out)
+    return out.getvalue()
+
+
+# ----- PDF: تشكيل الحروف وترتيب الاتجاه بدون مكتبات خارجية -----
+_FORMS = {}
+_LIGS = {}
+for _cp in range(0xFE70, 0xFF00):
+    _d = unicodedata.decomposition(chr(_cp))
+    if not _d.startswith("<"):
+        continue
+    _tag, *_rest = _d.split()
+    _tag = _tag.strip("<>")
+    if len(_rest) == 1:
+        _FORMS.setdefault(chr(int(_rest[0], 16)), {})[_tag] = chr(_cp)
+    elif len(_rest) == 2 and _rest[0] == "0644":
+        _LIGS.setdefault(chr(int(_rest[1], 16)), {})[_tag] = chr(_cp)
+_MIRROR = str.maketrans("()[]{}<>", ")(][}{><")
+_DIACRITICS = set(chr(c) for c in range(0x064B, 0x0653)) | {"ـ", "ٰ"}
+
+
+def _is_ar(ch):
+    return "؀" <= ch <= "ۿ" or "ﭐ" <= ch <= "﻿"
+
+
+def shape_chars(chars):
+    """chars: قائمة (حرف، غامق). تعيد أشكال العرض المتصلة بالترتيب المنطقي."""
+    chars = [c for c in chars if c[0] not in _DIACRITICS]
+    out, i, n = [], 0, len(chars)
+
+    def joins_prev(idx):
+        return idx > 0 and chars[idx - 1][0] in _FORMS and "initial" in _FORMS[chars[idx - 1][0]]
+
+    while i < n:
+        ch, bold = chars[i]
+        if ch not in _FORMS:
+            out.append((ch, bold))
+            i += 1
+            continue
+        prev = joins_prev(i)
+        if ch == "ل" and i + 1 < n and chars[i + 1][0] in _LIGS:
+            forms = _LIGS[chars[i + 1][0]]
+            out.append((forms.get("final" if prev else "isolated", ch), bold))
+            i += 2
+            continue
+        nxt = i + 1 < n and chars[i + 1][0] in _FORMS and "final" in _FORMS[chars[i + 1][0]]
+        forms = _FORMS[ch]
+        dual = "initial" in forms
+        if prev and nxt and dual:
+            key = "medial"
+        elif prev and "final" in forms:
+            key = "final"
+        elif nxt and dual:
+            key = "initial"
+        else:
+            key = "isolated"
+        out.append((forms.get(key, ch), bold))
+        i += 1
+    return out
+
+
+def visual_order(chars):
+    """يرتّب سطراً منطقياً (فقرة RTL) إلى ترتيب العرض من اليسار إلى اليمين."""
+    shaped = shape_chars(chars)
+    kinds = []
+    for ch, _ in shaped:
+        if _is_ar(ch):
+            kinds.append("R")
+        elif ch.isalnum() and ch.isascii():
+            kinds.append("L")
+        elif ch.isdigit():
+            kinds.append("L")
+        else:
+            kinds.append("N")
+    n = len(kinds)
+    resolved = list(kinds)
+    i = 0
+    while i < n:
+        if kinds[i] != "N":
+            i += 1
+            continue
+        j = i
+        while j < n and kinds[j] == "N":
+            j += 1
+        left = kinds[i - 1] if i > 0 else "R"
+        right = kinds[j] if j < n else "R"
+        value = left if left == right else "R"
+        for k in range(i, j):
+            resolved[k] = value
+        i = j
+    runs = []
+    for idx, kind in enumerate(resolved):
+        if runs and runs[-1][0] == kind:
+            runs[-1][1].append(idx)
+        else:
+            runs.append([kind, [idx]])
+    visual = []
+    for kind, idxs in reversed(runs):
+        if kind == "R":
+            for k in reversed(idxs):
+                ch, bold = shaped[k]
+                visual.append((ch.translate(_MIRROR), bold))
+        else:
+            visual.extend(shaped[k] for k in idxs)
+    return visual
+
+
+def build_pdf(subject, sections, questions):
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.pdfgen import canvas
+
+    import base64
+    from naqi_fonts import BOLD_B64, REGULAR_B64
+
+    for name, data in (("NaqiR", REGULAR_B64), ("NaqiB", BOLD_B64)):
+        if name not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(TTFont(name, BytesIO(base64.b64decode(data))))
+
+    width, height = A4
+    margin = 52
+    right = width - margin
+    usable = width - 2 * margin
+    buf = BytesIO()
+    pdf = canvas.Canvas(buf, pagesize=A4)
+    pdf.setTitle("NAQI")
+    state = {"y": height - margin, "page": 1}
+
+    def footer():
+        pdf.setFont("NaqiR", 8)
+        pdf.setFillColorRGB(.5, .5, .5)
+        pdf.drawCentredString(width / 2, 28, f"NAQI - {state['page']}")
+        pdf.setFillColorRGB(0, 0, 0)
+
+    def ensure(space):
+        if state["y"] - space < margin:
+            footer()
+            pdf.showPage()
+            state["page"] += 1
+            state["y"] = height - margin
+
+    def tokens_of(text, bold_all=False):
+        """كلمات منطقية؛ كل مصطلح إنجليزي بين قوسين كلمة واحدة لا تنقسم."""
+        toks, cur = [], []
+        for chunk, bold, _term in inline_parts(text):
+            for part in re.split(r"( )", chunk):
+                if part == " ":
+                    if cur:
+                        toks.append(cur)
+                        cur = []
+                elif part:
+                    cur.extend((c, bold or bold_all) for c in part if c != "\u2060")
+        if cur:
+            toks.append(cur)
+        return toks
+
+    def tok_width(tok, size):
+        return sum(pdfmetrics.stringWidth(ch, "NaqiB" if b else "NaqiR", size) for ch, b in shape_chars(tok))
+
+    def wrap(text, size, max_w, bold_all=False):
+        space = pdfmetrics.stringWidth(" ", "NaqiR", size)
+        lines, cur, cur_w = [], [], 0.0
+        for tok in tokens_of(text, bold_all):
+            w = tok_width(tok, size)
+            if w > max_w:  # كلمة أعرض من السطر: نقسمها اضطراراً
+                if cur:
+                    lines.append(cur)
+                    cur, cur_w = [], 0.0
+                piece, pw = [], 0.0
+                for ch in tok:
+                    cw = tok_width([ch], size)
+                    if pw + cw > max_w and piece:
+                        lines.append(piece)
+                        piece, pw = [], 0.0
+                    piece.append(ch)
+                    pw += cw
+                cur, cur_w = piece, pw
+                continue
+            add = w if not cur else w + space
+            if cur and cur_w + add > max_w:
+                lines.append(cur)
+                cur, cur_w = list(tok), w
+            else:
+                if cur:
+                    cur.append((" ", False))
+                cur.extend(tok)
+                cur_w += add
+        if cur:
+            lines.append(cur)
+        return lines or [[]]
+
+    def draw_line(chars, x_right, y, size):
+        x = x_right
+        visual = visual_order(chars)
+        total = sum(pdfmetrics.stringWidth(ch, "NaqiB" if b else "NaqiR", size) for ch, b in visual)
+        x = x_right - total
+        group, group_bold = "", None
+        for ch, b in visual:
+            if group_bold is not None and b != group_bold:
+                font = "NaqiB" if group_bold else "NaqiR"
+                pdf.setFont(font, size)
+                pdf.drawString(x, y, group)
+                x += pdfmetrics.stringWidth(group, font, size)
+                group = ""
+            group_bold = b
+            group += ch
+        if group:
+            font = "NaqiB" if group_bold else "NaqiR"
+            pdf.setFont(font, size)
+            pdf.drawString(x, y, group)
+
+    def paragraph(text, size=11.5, bold=False, color=(0, 0, 0), after=6, indent=0, bullet=False):
+        lead = size * 1.75
+        lines = wrap(text, size, usable - indent - (14 if bullet else 0), bold)
+        for k, line in enumerate(lines):
+            ensure(lead)
+            state["y"] -= lead
+            pdf.setFillColorRGB(*color)
+            if bullet and k == 0:
+                pdf.setFont("NaqiR", size)
+                pdf.drawRightString(right - indent, state["y"], "•")
+            draw_line(line, right - indent - (14 if bullet else 0), state["y"], size)
+        pdf.setFillColorRGB(0, 0, 0)
+        state["y"] -= after
+
+    def table(rows):
+        cols = max(len(r) for r in rows)
+        col_w = usable / cols
+        size, pad = 10, 5
+        lead = size * 1.6
+        for r, row in enumerate(rows):
+            cells = [wrap(row[c] if c < len(row) else "", size, col_w - 2 * pad, r == 0) for c in range(cols)]
+            height_row = max(len(c) for c in cells) * lead + 2 * pad
+            ensure(height_row)
+            top = state["y"]
+            for c in range(cols):
+                x_right = right - c * col_w
+                pdf.setStrokeColorRGB(.55, .62, .78)
+                if r == 0:
+                    pdf.setFillColorRGB(.86, .91, 1)
+                    pdf.rect(x_right - col_w, top - height_row, col_w, height_row, stroke=1, fill=1)
+                else:
+                    pdf.rect(x_right - col_w, top - height_row, col_w, height_row, stroke=1, fill=0)
+                pdf.setFillColorRGB(0, 0, 0)
+                yy = top - pad
+                for line in cells[c]:
+                    yy -= lead * 0.85
+                    draw_line(line, x_right - pad, yy, size)
+                    yy -= lead * 0.15
+            state["y"] = top - height_row
+        state["y"] -= 10
+
+    blue = (.12, .23, .54)
+    paragraph("NAQI — نَقِيّ", 22, True, blue, 4)
+    paragraph(subject or "تفريغ المحاضرة", 15, True, blue, 14)
+    for sec in sections:
+        ensure(60)
+        paragraph(sec["title"], 14, True, blue, 0)
+        paragraph(sec["time"], 9.5, False, (.4, .4, .4), 6)
+        for kind, payload in sec["blocks"]:
+            if kind == "table":
+                table(payload)
+            elif kind == "li":
+                paragraph(payload, bullet=True, after=3, indent=8)
+            else:
+                paragraph(payload)
+        state["y"] -= 6
+    if questions:
+        ensure(60)
+        paragraph("الأسئلة المطروحة في المحاضرة", 14, True, blue, 8)
+        for q in questions:
+            paragraph(f'{q["text"]} ({q["time"]})', bold=True, after=2)
+            paragraph(q["answer"], after=10)
+    footer()
+    pdf.save()
+    return buf.getvalue()
+
+
+@st.cache_data(show_spinner=False, max_entries=30, ttl=7200)
+def build_export(kind, subject, payload):
+    result = json.loads(payload)
+    sub, sections, questions = export_sections({"subject": subject}, result)
+    return build_docx(sub, sections, questions) if kind == "docx" else build_pdf(sub, sections, questions)
+
+
+ENH_LIST = (
+    '<div class="enh-list"><div><bdi dir="ltr">Noise Suppression</bdi> — كتم الضوضاء</div>'
+    '<div><bdi dir="ltr">Noise Reduction</bdi> — تقليل الضوضاء</div>'
+    '<div><bdi dir="ltr">Speech Enhancement</bdi> — تحسين الكلام</div></div>'
+)
+
+
+def _enhanced_body(job_id):
+    job = JOBS.get(job_id)
+    if not job:
+        return
+    state = job.get("enh")
+    st.markdown('<div class="section-title">🎧 التسجيل المنقّى الكامل (بلا حديث جانبي)</div>', unsafe_allow_html=True)
+    st.markdown(ENH_LIST, unsafe_allow_html=True)
+    if state == "pending":
+        st.info("جارٍ تجهيز التسجيل المنقّى... يظهر هنا تلقائياً خلال لحظات.")
+        return
+    path = enh_path(job, "clean")
+    if state != "ready" or not path.exists():
+        st.caption("لم يتوفر التسجيل المنقّى لهذا التحليل.")
+        return
+    data = path.read_bytes()
+    st.audio(data, format="audio/mpeg")
+    st.download_button("⬇ تنزيل التسجيل المنقّى", data, file_name="naqi_clean.mp3", mime="audio/mpeg", key="dl_clean")
+
+
+def enhanced_section(job_id):
+    job = JOBS.get(job_id)
+    if not job or job.get("enh") in (None, "none") or job["status"] != "done":
+        return
+    if job.get("enh") == "pending":
+        @st.fragment(run_every=3)
+        def waiting():
+            _enhanced_body(job_id)
+            if (JOBS.get(job_id) or {}).get("enh") != "pending":
+                st.rerun()
+        waiting()
+    else:
+        _enhanced_body(job_id)
+
+
 @st.fragment
 def show_results(job_id):
     """عرض آمن: أي خطأ في بيانات قديمة أو ناقصة يظهر كرسالة، لا كانهيار للصفحة."""
@@ -1221,6 +1886,23 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 st.markdown(CSS, unsafe_allow_html=True)
+
+# إخفاء أزرار الإدارة (Manage app وغيرها) عن الجميع. تظهر لصاحبة المشروع فقط عند فتح الرابط بـ ?owner=<المفتاح>
+# حيث المفتاح هو قيمة NAQI_OWNER_KEY المحفوظة في Secrets (لا تكتبيه في الكود).
+try:
+    _owner_key = os.environ.get("NAQI_OWNER_KEY") or st.secrets.get("NAQI_OWNER_KEY")
+except Exception:
+    _owner_key = None
+if not (_owner_key and st.query_params.get("owner") == _owner_key):
+    st.markdown(
+        """<style>
+[data-testid="manage-app-button"], [data-testid="stAppManageButton"], [class*="manageApp"], [class*="ManageApp"],
+[class*="_terminalButton"], [class*="terminalButton"], [class*="_container_gzau3"], [class*="StatusWidget"],
+[class*="viewerBadge"], [class*="_profileContainer"], [class*="_profilePreview"], iframe[title*="manage" i],
+div[class*="stale-element-ui"] ~ a[href*="share.streamlit.io"], a[href*="share.streamlit.io"] { display: none !important; }
+</style>""",
+        unsafe_allow_html=True,
+    )
 st.markdown(HEADER, unsafe_allow_html=True)
 
 try:
@@ -1293,7 +1975,7 @@ with st.container(key="upload_card"):
     st.markdown(UPLOAD_FOOT, unsafe_allow_html=True)
 
 subject = st.text_input(
-    "اسم المادة (اختياري)", placeholder="مثال: مقدمة في الذكاء الاصطناعي"
+    "اسم المادة (اختياري)"
 )
 
 ready = False
@@ -1319,6 +2001,8 @@ if audio_file:
         )
     else:
         ready = True
+        if suffix == ".wav" and info["size_mb"] > 15:
+            st.info("ملف WAV غير مضغوط وحجمه كبير. تحويله إلى MP3 أو M4A قبل الرفع يجعل رفعه أسرع بعدة أضعاف.")
 else:
     st.session_state.pop("file_info", None)
 
@@ -1341,6 +2025,7 @@ if job:
             job_status_panel(job["id"])
         else:
             show_results(job["id"])
+            enhanced_section(job["id"])
     except Exception as error:
         import traceback
 
