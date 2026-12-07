@@ -1,5 +1,6 @@
 """NAQI: تحويل تسجيل المحاضرة إلى مقاطع منظّمة وملخّصة."""
 import base64
+import hashlib
 import html
 import json
 import math
@@ -64,10 +65,10 @@ Use "" as the transcript of side-talk segments.
 TERMS: every medical or technical term you hear must be written, in the transcript, titles and questions,
 exactly as (English term: Arabic meaning), for example (Cholecystitis: التهاب المرارة). English letters
 may appear ONLY inside such parentheses.
-Spell every English or Latin term in its standard medical spelling, and give the Arabic equivalent used in
-standard Arabic medical dictionaries (for example medial: إنسي, lateral: وحشي, proximal: قريب, distal: بعيد,
-dorsal: ظهري, ventral: بطني, anterior: أمامي, posterior: خلفي). Never translate an anatomical or clinical term
-literally or by its everyday meaning. If you are unsure of a term, write the closest standard term.
+Choose each Arabic equivalent by the medical meaning of the term in the context of the lecture, as used in
+standard Arabic medical dictionaries (Unified Medical Dictionary). Never translate a medical term literally or by
+its everyday meaning. Spell every English or Latin term correctly, and if a word sounds like a term but does not
+fit the context, use the term that fits. If you are unsure, choose the most standard term and lower "confidence".
 DIRECTION: all text is Arabic, right-to-left. Never start a sentence, a line or a title with English
 letters and never write English sentences.
 CONSTRAINTS:
@@ -132,71 +133,12 @@ def get_audio_duration(audio_bytes, filename):
 
 
 
-GLOSSARY = {
-    "medial": "إنسي", "lateral": "وحشي", "median": "ناصف (متوسط)", "anterior": "أمامي", "posterior": "خلفي",
-    "superior": "علوي", "inferior": "سفلي", "proximal": "قريب (دانٍ)", "distal": "بعيد (قاصٍ)",
-    "dorsal": "ظهري", "ventral": "بطني", "cranial": "قحفي (نحو الرأس)", "caudal": "ذنبي (نحو الذيل)",
-    "superficial": "سطحي", "deep": "عميق", "ipsilateral": "على الجانب نفسه", "contralateral": "على الجانب المقابل",
-    "bilateral": "ثنائي الجانب", "unilateral": "أحادي الجانب", "sagittal": "سهمي", "coronal": "إكليلي",
-    "transverse": "مستعرض", "axial": "محوري", "palmar": "راحي", "plantar": "أخمصي", "volar": "راحي",
-    "visceral": "حشوي", "parietal": "جداري", "peripheral": "محيطي", "central": "مركزي",
-    "afferent": "وارد", "efferent": "صادر", "flexion": "ثني", "extension": "بسط", "abduction": "تبعيد",
-    "adduction": "تقريب", "rotation": "دوران", "supination": "استلقاء (راحة اليد للأعلى)",
-    "pronation": "كبّ (راحة اليد للأسفل)", "inversion": "قلب للداخل", "eversion": "قلب للخارج",
-    "anastomosis": "مفاغرة", "ischemia": "إقفار", "hypoxia": "نقص الأكسجة", "necrosis": "نخر",
-    "infarction": "احتشاء", "inflammation": "التهاب", "edema": "وذمة", "hyperplasia": "فرط تنسج",
-    "hypertrophy": "تضخم", "atrophy": "ضمور", "dysplasia": "خلل تنسج", "metaplasia": "حؤول",
-    "neoplasia": "تنشؤ", "neoplasm": "ورم", "benign": "حميد", "malignant": "خبيث", "metastasis": "نقيلة",
-    "etiology": "مسببات المرض", "pathogenesis": "آلية حدوث المرض", "prognosis": "إنذار (مآل المرض)",
-    "diagnosis": "تشخيص", "symptom": "عَرَض", "sign": "علامة", "syndrome": "متلازمة", "acute": "حاد",
-    "chronic": "مزمن", "idiopathic": "مجهول السبب", "congenital": "خلقي", "acquired": "مكتسب",
-    "hemorrhage": "نزف", "thrombosis": "تخثر", "embolism": "صمّة", "hypertension": "فرط ضغط الدم",
-    "hypotension": "هبوط ضغط الدم", "tachycardia": "تسرع القلب", "bradycardia": "بطء القلب",
-    "dyspnea": "ضيق النفس", "cyanosis": "زرقة", "jaundice": "يرقان", "ascites": "استسقاء بريتواني",
-    "cholecystitis": "التهاب المرارة", "hepatitis": "التهاب الكبد", "nephritis": "التهاب الكلية",
-    "gastritis": "التهاب المعدة", "appendicitis": "التهاب الزائدة الدودية", "pneumonia": "ذات الرئة",
-    "anemia": "فقر الدم", "leukocytes": "الكريات البيض", "erythrocytes": "الكريات الحمر",
-    "platelets": "الصفيحات", "antibody": "جسم مضاد", "antigen": "مستضد", "pathology": "علم الأمراض",
-    "physiology": "علم وظائف الأعضاء", "anatomy": "علم التشريح", "histology": "علم الأنسجة",
-    "embryology": "علم الأجنّة", "pharmacology": "علم الأدوية", "epithelium": "ظهارة",
-    "connective tissue": "نسيج ضام", "cartilage": "غضروف", "ligament": "رباط", "tendon": "وتر",
-    "fascia": "لفافة", "synapse": "مشبك عصبي", "neuron": "عصبون", "vein": "وريد", "artery": "شريان",
-    "capillary": "وعاء شعري", "ventricle": "بطين", "atrium": "أذين", "mitral valve": "الصمام التاجي",
-    "aortic valve": "الصمام الأبهري", "aorta": "الأبهر", "vena cava": "الأجوف", "pericardium": "التامور",
-    "pleura": "الجنبة", "peritoneum": "الصفاق (البريتوان)", "diaphragm": "الحجاب الحاجز", "trachea": "الرغامى",
-    "bronchus": "قصبة", "alveolus": "سنخ", "esophagus": "المريء", "duodenum": "العفج (الاثنا عشري)",
-    "jejunum": "الصائم", "ileum": "اللفائفي", "ilium": "الحرقفة", "ileus": "الشلل المعوي (انسداد)", "colon": "القولون",
-    "rectum": "المستقيم", "pancreas": "البنكرياس", "spleen": "الطحال", "kidney": "الكلية", "ureter": "الحالب",
-    "bladder": "المثانة", "urethra": "الإحليل", "uvula": "اللهاة", "femur": "عظم الفخذ", "tibia": "الظنبوب",
-    "fibula": "الشظية", "humerus": "العضد", "radius": "الكعبرة", "ulna": "الزند", "clavicle": "الترقوة",
-    "scapula": "لوح الكتف", "sternum": "القص", "vertebra": "فقرة", "skull": "الجمجمة",
-}
-GLOSS_KEYS = list(GLOSSARY)
-FIX_RE = re.compile(r"\(\s*([A-Za-z][A-Za-z \-']{2,40}?)\s*:\s*([^()\n]*?)\s*\)")
+GLOSSARY = {}  # لا قاموس مفروض: كل مصطلح يُراجع بحسب سياق المحاضرة
+FIX_RE = re.compile(r"\(\s*([A-Za-z][A-Za-z \-']{2,60}?)\s*:\s*([^()\n]*?)\s*\)")
 
 
 def fix_terms(text):
-    """يصحح (English: عربي) من قاموس مثبّت: يُصلح الإملاء (meidal→medial) ويثبّت المقابل العربي المعتمد."""
-    if not text or "(" not in text:
-        return text
-    import difflib
-
-    def one(match):
-        term = match.group(1).strip()
-        key = term.lower()
-        if key not in GLOSSARY:
-            close = difflib.get_close_matches(key, GLOSS_KEYS, n=2, cutoff=0.8)
-            close = [c for c in close if c[0] == key[0]]
-            if len(close) == 1 or (len(close) == 2 and
-                    difflib.SequenceMatcher(None, key, close[0]).ratio()
-                    - difflib.SequenceMatcher(None, key, close[1]).ratio() > 0.04):
-                key = close[0]
-            else:
-                return match.group(0)
-        shown = key.capitalize() if term[:1].isupper() else key
-        return f"({shown}: {GLOSSARY[key]})"
-
-    return FIX_RE.sub(one, text)
+    return text
 
 
 def validate(data, max_seconds):
@@ -461,6 +403,76 @@ def analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, suffix=
                 pass
 
 
+
+def verify_terms(client, texts, log):
+    """مراجعة كل مصطلح (English: عربي) بسياقه: تصحيح الإملاء إن كان مسموعاً خطأً وتصحيح المقابل العربي."""
+    pairs = {}
+    for text in texts:
+        for match in FIX_RE.finditer(text or ""):
+            term, arabic = match.group(1).strip(), match.group(2).strip()
+            if term.lower() not in pairs:
+                start = max(0, match.start() - 110)
+                context = re.sub(r"\s+", " ", text[start:match.end() + 110])
+                pairs[term.lower()] = {"term": term, "arabic": arabic, "context": context}
+    items = list(pairs.values())[:60]
+    if not items:
+        return {}
+    prompt = (
+        "You are a senior medical translator and terminology reviewer. Each item is a term from a transcribed "
+        "university lecture, with its sentence context. The term was transcribed from speech, so it may be "
+        "misheard or misspelled. For each item: (1) decide the correct English/Latin term that fits the context, "
+        "fixing misheard or misspelled words; (2) give the correct standard Arabic medical equivalent used in Arabic "
+        "medical dictionaries (Unified Medical Dictionary) for that exact meaning in this context. Never translate "
+        "literally or by the everyday meaning of the words. Think carefully about long multi-word terms and Latin "
+        "terms. Arabic only for the equivalent, no English, no explanations, at most 8 words. Return ONLY a JSON "
+        'object with the same items in the same order: {"items": [{"term": "...", "arabic": "..."}]}\nInput:\n'
+        + json.dumps(items, ensure_ascii=False)
+    )
+
+    def call():
+        model = pick_model(0, 0)
+        with RUNTIME["gate"]:
+            response = client.models.generate_content(model=model, contents=[prompt], config=make_config(False))
+        return parse_json(response.text)
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        data = pool.submit(call).result(timeout=70)
+    except Exception as error:
+        log(f"مراجعة المصطلحات تخطّيناها: {str(error)[:80]}")
+        return {}
+    finally:
+        pool.shutdown(wait=False)
+    fixed = {}
+    entries = data.get("items") if isinstance(data, dict) else None
+    keys = list(pairs)
+    for index, entry in enumerate(entries if isinstance(entries, list) else []):
+        try:
+            term = str(entry["term"]).strip()
+            arabic = str(entry["arabic"]).strip()
+        except (KeyError, TypeError):
+            continue
+        key = term.lower() if term.lower() in pairs else (keys[index] if index < len(keys) else None)
+        if key and 0 < len(arabic) <= 70 and "(" not in arabic and ")" not in arabic \
+                and re.search(r"[\u0600-\u06ff]", arabic) and re.fullmatch(r"[A-Za-z][A-Za-z \-']{1,60}", term):
+            fixed[key] = (term, arabic)
+    return fixed
+
+
+def apply_terms(text, fixed):
+    if not fixed or not text:
+        return text
+
+    def one(match):
+        key = match.group(1).strip().lower()
+        if key in fixed:
+            term, arabic = fixed[key]
+            return f"({term}: {arabic})"
+        return match.group(0)
+
+    return FIX_RE.sub(one, text)
+
+
 def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=None,
             log_callback=None, progress_callback=None, **_ignored):
     """يحلل التسجيل: أجزاء بالتوازي، ثم يعيد الأجزاء الفاشلة مقسّمة إلى أصغر. يعيد dict بالحالة والنتائج."""
@@ -572,6 +584,17 @@ def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=
                 segments.append({**seg, "start": seg["start"] + offset, "end": seg["end"] + offset})
             for q in qs:
                 questions.append({**q, "time": q["time"] + offset, "end": q["end"] + offset})
+        try:
+            texts = [x.get(k, "") for x in segments for k in ("title", "transcript")]
+            texts += [x.get(k, "") for x in questions for k in ("text", "answer")]
+            fixed = verify_terms(client, texts, log)
+            if fixed:
+                for x in segments:
+                    x["title"], x["transcript"] = apply_terms(x.get("title"), fixed), apply_terms(x.get("transcript"), fixed)
+                for x in questions:
+                    x["text"], x["answer"] = apply_terms(x.get("text"), fixed), apply_terms(x.get("answer"), fixed)
+        except Exception as error:
+            log(f"مراجعة المصطلحات: {str(error)[:80]}")
         stage("complete")
         return {
             "status": "ok",
@@ -590,11 +613,13 @@ def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=
 # ---------------- المهام الخلفية (تبقى بعد تحديث الصفحة) ----------------
 
 ENH_FILTER = (
-    "highpass=f=80,lowpass=f=7600,"                                   # Noise Suppression: قص ما خارج نطاق الكلام
-    "afftdn=nr=14:nf=-32:tn=1,"                                       # Noise Reduction: تقليل الضوضاء المستمرة
-    "agate=threshold=0.015:ratio=1.8:attack=15:release=300,"          # كتم الضوضاء بين الكلمات
-    "equalizer=f=2800:t=q:w=1.2:g=3,"                                 # Speech Enhancement: إبراز وضوح الكلام
-    "speechnorm=e=8:r=0.0002:l=1,alimiter=limit=0.95"                 # توحيد مستوى الصوت
+    "highpass=f=90,lowpass=f=7600,"                                   # قص ما خارج نطاق الكلام
+    "afftdn=nr=14:nf=-32:tn=1,"                                       # تقليل الضوضاء المستمرة
+    "agate=threshold=0.012:ratio=1.8:attack=15:release=300,"          # كتم الضوضاء بين الكلمات
+    "equalizer=f=2800:t=q:w=1.2:g=3,"                                 # إبراز وضوح الكلام
+    "dynaudnorm=f=200:g=21:p=0.9:m=20:s=12,"                          # رفع الأصوات الخافتة (المحاضر البعيد والمناقِش)
+    "acompressor=threshold=0.1:ratio=3:attack=20:release=250:makeup=2,"
+    "alimiter=limit=0.95"
 )
 
 
@@ -753,12 +778,12 @@ def purge_jobs(jobs):
         jobs.pop(min(finished, key=lambda j: jobs[j]["created"]), None)
 
 
-def start_job(jobs, client, audio_bytes, name, suffix, subject, duration, with_tx=True):
+def start_job(jobs, client, audio_bytes, name, suffix, subject, duration, with_tx=True, fingerprint=None):
     purge_jobs(jobs)
     job_id = uuid.uuid4().hex[:12]
     job = {
         "id": job_id, "name": name, "suffix": suffix, "subject": subject.strip(),
-        "duration": duration, "audio": None, "with_tx": with_tx,
+        "duration": duration, "audio": None, "with_tx": with_tx, "fingerprint": fingerprint,
         "mime": MIME.get(suffix, "audio/mpeg"),
         "status": "running", "stage": "queued", "log": [],
         "created": time.time(), "result": None,
@@ -948,7 +973,9 @@ bdi { unicode-bidi: isolate; display: inline-block; max-width: 100%; }
   backdrop-filter: blur(6px); transition: box-shadow .3s;
 }
 .st-key-upload_card:hover { box-shadow: 0 0 34px rgba(79,216,255,.65), inset 0 0 36px rgba(79,216,255,.16); }
-.up-head { text-align: center; }
+.up-head, .stMarkdown .up-head { text-align: center !important; display: flex; flex-direction: column; align-items: center; width: 100%; }
+.stMarkdown .up-head h2, .stMarkdown .up-head p { text-align: center !important; width: 100%; margin-left: auto; margin-right: auto; }
+.up-head .pill { align-self: center; }
 .up-head svg { filter: drop-shadow(0 0 14px rgba(90,170,255,.6)); }
 .up-head h2 { color: #fff; font-size: 1.7rem; font-weight: 800; margin: .5rem 0 .25rem; padding: 0; line-height: 1.4; }
 .up-head p { color: #aebfe6; font-weight: 400; opacity: .8; margin: 0 0 .9rem; font-size: .88rem; }
@@ -1024,10 +1051,10 @@ div[data-testid="stTextInputRootElement"]:focus-within::after { opacity: 1; }
 .cn { flex: 1; height: 2px; margin-top: 31px; background: linear-gradient(90deg, #4fd8ff, #8a6bff); box-shadow: 0 0 10px rgba(110,170,255,.7); }
 .status-note { color: #8fa4d4; font-size: .8rem; text-align: center; margin-top: .8rem; }
 
-.st-key-side_box { border: 1.5px solid #4fd8ff; border-radius: 14px; padding: .8rem 1.5rem; margin: .5rem 0 .8rem;
+[class*="st-key-side_box_"] { border: 1.5px solid #4fd8ff; border-radius: 14px; padding: .8rem 1.5rem; margin: .5rem 0 .8rem;
   background: rgba(79,216,255,.1); box-shadow: 0 0 14px rgba(79,216,255,.25); overflow: hidden; }
-.st-key-side_box label, .st-key-side_box [data-testid="stWidgetLabel"] { width: 100%; }
-.st-key-side_box p { color: #fff !important; font-weight: 700; font-size: 1rem; margin: 0; }
+[class*="st-key-side_box_"] label, [class*="st-key-side_box_"] [data-testid="stWidgetLabel"] { width: 100%; }
+[class*="st-key-side_box_"] p { color: #fff !important; font-weight: 700; font-size: 1rem; margin: 0; }
 .section-title { color: #fff; font-size: 1.35rem; font-weight: 800; margin: 1.4rem 0 .6rem; text-shadow: 0 0 14px rgba(79,216,255,.25); }
 .res-file { color: #9db5e6; font-size: .85rem; margin-bottom: .4rem; unicode-bidi: plaintext; }
 .stats { display: flex; gap: .7rem; margin: .4rem 0 1rem; }
@@ -1099,8 +1126,8 @@ HEADER = (
 )
 
 UPLOAD_HEAD = (
-    f'<div class="up-head">{CLOUD_ICON}<h2>ارفع تسجيلك الصوتي هنا</h2>'
-    '<p>أو اسحب الملف وأفلته في هذه المنطقة</p>'
+    f'<div class="up-head">{CLOUD_ICON}<h2>ارفع تسجيلاتك الصوتية هنا</h2>'
+    '<p>يمكنك اختيار خمسة ملفات أو أكثر دفعة واحدة</p>'
     f'<span class="pill">M4A {NOTE_ICON}</span><span class="pill">WAV {BARS_ICON}</span>'
     f'<span class="pill">MP3 {NOTE_ICON}</span></div>'
 )
@@ -1176,23 +1203,31 @@ def stats_html(cards):
 
 # ---------------- عرض الحالة والنتائج ----------------
 def current_file_info(audio_file):
-    """تُحسب مدة الملف مرة واحدة فقط لكل ملف، لا عند كل إعادة تشغيل للصفحة."""
-    key = f"{audio_file.name}|{audio_file.size}"
-    info = st.session_state.get("file_info")
-    if info and info["key"] == key:
-        return info
+    """تُحسب مدة كل ملف مرة واحدة، ويُستخدم بصمته لاكتشاف النسخ المكررة حتى لو اختلف الاسم."""
+    cache = st.session_state.setdefault("file_infos", {})
+    upload_ids = st.session_state.setdefault("upload_fingerprints", {})
+    upload_id = getattr(audio_file, "file_id", None)
+    fingerprint = upload_ids.get(upload_id) if upload_id else None
+    if fingerprint and fingerprint in cache:
+        return {**cache[fingerprint], "name": audio_file.name}
+
     data = audio_file.getvalue()
+    fingerprint = hashlib.sha256(data).hexdigest()
+    if upload_id:
+        upload_ids[upload_id] = fingerprint
+    if fingerprint in cache:
+        return {**cache[fingerprint], "name": audio_file.name}
     try:
         duration = get_audio_duration(data, audio_file.name)
     except Exception:
         duration = None
     info = {
-        "key": key,
+        "fingerprint": fingerprint,
         "name": audio_file.name,
         "size_mb": len(data) / (1024 * 1024),
         "duration": duration,
     }
-    st.session_state["file_info"] = info
+    cache[fingerprint] = {key: value for key, value in info.items() if key != "name"}
     return info
 
 
@@ -1215,13 +1250,42 @@ def job_audio(job):
         return b""
 
 
+def clip_bytes(job, start, end):
+    """مقطع صغير مقصوص من التسجيل (بدل إرسال الملف كله): أسرع وأخف ولا يعلّق الصفحة."""
+    start, end = max(0, int(start)), int(end or 0)
+    if end <= start:
+        return None
+    enhanced = job.get("enh") == "ready" and enh_path(job, "enh").exists()
+    out = JOB_DIR / f"{job['id']}.clip_{start}_{end}_{'e' if enhanced else 'o'}.mp3"
+    try:
+        if out.exists():
+            return out.read_bytes()
+        src = enh_path(job, "enh") if enhanced else JOB_DIR / f"{job['id']}.audio"
+        exe = ffmpeg_exe()
+        if not exe or not src.exists():
+            return None
+        with RUNTIME["ffmpeg"]:
+            subprocess.run(
+                [exe, "-y", "-v", "error", "-ss", str(start), "-t", str(end - start + 1), "-i", str(src),
+                 "-vn", "-ac", "1", "-ar", "24000", "-b:a", "48k", str(out)],
+                check=True, timeout=120, capture_output=True,
+            )
+        return out.read_bytes()
+    except Exception:
+        return None
+
+
 def play_clip(job, start, end=None):
-    """تشغيل مقطع محدد (من start إلى end) من الصوت الأصلي."""
+    """تشغيل مقطع محدد. المقطع المقصوص أولاً، وإن تعذر فالتسجيل كاملاً من نقطة البداية."""
+    clip = clip_bytes(job, start, end) if end else None
+    if clip:
+        st.audio(clip, format="audio/mpeg", autoplay=True)
+        return
     mime = job["mime"]
     audio = None
     if job.get("enh") == "ready":
         try:
-            audio, mime = enh_path(job, "enh").read_bytes(), "audio/mpeg"  # النسخة المحسّنة بنفس التوقيت
+            audio, mime = enh_path(job, "enh").read_bytes(), "audio/mpeg"
         except OSError:
             audio = None
     audio = audio or job_audio(job)
@@ -1236,6 +1300,16 @@ def play_clip(job, start, end=None):
     except TypeError:
         kwargs.pop("end_time", None)
         st.audio(audio, **kwargs)
+
+
+def clip_toggle(label, key, clip_key, job, start, end):
+    """زر واحد: يفتح المقطع ويغلق أي مقطع آخر مفتوح، وضغطه مرة ثانية يغلقه."""
+    playing = st.session_state.get("active_clip") == clip_key
+    if st.button("⏹ إغلاق التسجيل" if playing else label, key=key):
+        st.session_state["active_clip"] = None if playing else clip_key
+        st.rerun(scope="fragment")
+    if playing:
+        play_clip(job, start, end)
 
 
 def play_segment(job, start):
@@ -1320,12 +1394,13 @@ def _render_results(job_id):
     col_a, col_b = st.columns(2)
     try:
         with col_a:
+            export_name = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(job.get("name", "naqi")).stem).strip("_") or "naqi"
             st.download_button("⬇ تنزيل التفريغ Word", build_export("docx", subject, payload),
-                               file_name="naqi_transcript.docx", key="dl_docx",
+                               file_name=f"{export_name}_transcript.docx", key=f"dl_docx_{job_id}",
                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         with col_b:
             st.download_button("⬇ تنزيل التفريغ PDF", build_export("pdf", subject, payload),
-                               file_name="naqi_transcript.pdf", mime="application/pdf", key="dl_pdf")
+                               file_name=f"{export_name}_transcript.pdf", mime="application/pdf", key=f"dl_pdf_{job_id}")
     except Exception as error:
         st.caption(f"تعذّر تجهيز ملف التصدير: {error}")
     st.markdown(f'<div class="res-file">🎵 {html.escape(job["name"])}</div>', unsafe_allow_html=True)
@@ -1345,8 +1420,8 @@ def _render_results(job_id):
     if result.get("missing"):
         ranges = "، ".join(f"{fmt(a)}–{fmt(b)}" for a, b in result["missing"])
         st.warning(f"لم يكتمل تحليل هذه الأجزاء بسبب ازدحام مؤقت عند الخدمة: {ranges}. باقي النتائج كاملة، ويمكنك إعادة رفع التسجيل لتحليل هذه الأجزاء.")
-    with st.container(key="side_box"):
-        show_all = st.toggle("اعرض المقاطع الجانبية أيضاً", value=False, key="show_side")
+    with st.container(key=f"side_box_{job_id}"):
+        show_all = st.toggle("اعرض المقاطع الجانبية أيضاً", value=False, key=f"show_side_{job_id}")
     for item in segments:
         if not (item["relevant"] or show_all):
             continue
@@ -1354,10 +1429,7 @@ def _render_results(job_id):
             f"{'💧' if item['relevant'] else '◦'} {item['title']}  |  {fmt(item['start'])} – {fmt(item['end'])}",
             expanded=item["relevant"],
         ):
-            if st.button("▶ استمع من هنا", key=f"play_{item['start']}"):
-                st.session_state["play_key"] = item["start"]
-            if st.session_state.get("play_key") == item["start"]:
-                play_segment(job, item["start"])
+            clip_toggle("▶ استمع من هنا", f"play_{job_id}_{item['start']}", ("s", job_id, item["start"]), job, item["start"], item["end"])
             if item.get("transcript"):
                 st.markdown('<div class="tx-title">📝 التفريغ النصي</div>', unsafe_allow_html=True)
                 st.markdown(rich(item["transcript"]), unsafe_allow_html=True)
@@ -1375,10 +1447,7 @@ def _render_results(job_id):
         if q.get("answer"):
             st.markdown('<div class="tx-title">💡 الإجابة</div>', unsafe_allow_html=True)
             st.markdown(rich(q["answer"]), unsafe_allow_html=True)
-        if st.button("▶ استمع للسؤال وإجابته", key=f"playq_{i}"):
-            st.session_state["play_q"] = i
-        if st.session_state.get("play_q") == i:
-            play_clip(job, q["time"], q["end"])
+        clip_toggle("▶ استمع للسؤال وإجابته", f"playq_{job_id}_{i}", ("q", job_id, i), job, q["time"], q["end"])
 
 
 
@@ -1439,7 +1508,7 @@ def export_sections(job, result):
     for item in result["segments"]:
         if item["relevant"]:
             sections.append({
-                "title": item["title"], "time": f'من {fmt(item["start"])} إلى {fmt(item["end"])}',
+                "title": item["title"],
                 "blocks": parse_blocks(item["transcript"]),
             })
     questions = [{"time": fmt(q["time"]), "text": q["text"], "answer": q["answer"]} for q in result["questions"]]
@@ -1456,17 +1525,17 @@ def build_docx(subject, sections, questions):
 
     doc = Document()
     normal = doc.styles["Normal"]
-    normal.font.name = "Arial"
-    normal.font.size = Pt(12)
+    normal.font.name = "Tajawal"
+    normal.font.size = Pt(13)
     rpr = normal.element.get_or_add_rPr()
     rfonts = rpr.find(qn("w:rFonts"))
     if rfonts is None:
         rfonts = OxmlElement("w:rFonts")
         rpr.append(rfonts)
     for attr in ("w:ascii", "w:hAnsi", "w:cs"):
-        rfonts.set(qn(attr), "Arial")
+        rfonts.set(qn(attr), "Tajawal")
     szcs = OxmlElement("w:szCs")
-    szcs.set(qn("w:val"), "24")
+    szcs.set(qn("w:val"), "26")
     rpr.append(szcs)
 
     def rtl_par(par):
@@ -1477,6 +1546,7 @@ def build_docx(subject, sections, questions):
     def add_runs(par, text, size=None, bold_all=False, color=None):
         for chunk, bold, is_term in inline_parts(text):
             run = par.add_run(chunk)
+            run.font.name = "Tajawal"
             run.font.rtl = not is_term
             run.font.bold = bold or bold_all
             if bold or bold_all:
@@ -1514,16 +1584,15 @@ def build_docx(subject, sections, questions):
                 cell = tbl.cell(r, c)
                 cell.text = ""
                 p = rtl_par(cell.paragraphs[0])
-                add_runs(p, row[c] if c < len(row) else "", 11, bold_all=(r == 0))
+                add_runs(p, row[c] if c < len(row) else "", 12, bold_all=(r == 0))
                 if r == 0:
                     shade(cell, "DCE9FF")
         doc.add_paragraph()
 
-    par("NAQI — نَقِيّ", 22, True, "1F3A8A")
-    par(subject or "تفريغ المحاضرة", 16, True, "1F3A8A", 12)
+    par("NAQI — نَقِيّ", 24, True, "1F3A8A")
+    par(subject or "تفريغ المحاضرة", 18, True, "1F3A8A", 14)
     for sec in sections:
-        par(sec["title"], 15, True, "1F3A8A", 2)
-        par(sec["time"], 10, False, "666666", 6)
+        par(sec["title"], 16, True, "1F3A8A", 5)
         for kind, payload in sec["blocks"]:
             if kind == "table":
                 table(payload)
@@ -1644,18 +1713,44 @@ def visual_order(chars):
     return visual
 
 
+@st.cache_data(show_spinner=False, max_entries=1, ttl=86400)
+def load_tajawal_fonts():
+    """يجلب وزني Tajawal العادي والعريض مرة واحدة لاستخدامهما داخل ملف PDF."""
+    from urllib.request import urlopen
+
+    font_locations = (
+        "https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/",
+        "https://raw.githubusercontent.com/googlefonts/tajawal/main/fonts/ttf/",
+    )
+    for base in font_locations:
+        try:
+            with urlopen(base + "Tajawal-Regular.ttf", timeout=6) as response:
+                regular = response.read()
+            with urlopen(base + "Tajawal-Bold.ttf", timeout=6) as response:
+                bold = response.read()
+            if len(regular) < 10000 or len(bold) < 10000:
+                raise ValueError("ملفات الخط المستلمة غير مكتملة")
+            return regular, bold
+        except Exception:
+            continue
+    return None, None
+
+
 def build_pdf(subject, sections, questions):
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.pdfgen import canvas
 
-    import base64
-    from naqi_fonts import BOLD_B64, REGULAR_B64
+    font_regular, font_bold = load_tajawal_fonts()
+    if not font_regular or not font_bold:
+        from naqi_fonts import BOLD_B64, REGULAR_B64
+        font_regular = base64.b64decode(REGULAR_B64)
+        font_bold = base64.b64decode(BOLD_B64)
 
-    for name, data in (("NaqiR", REGULAR_B64), ("NaqiB", BOLD_B64)):
+    for name, data in (("NaqiR", font_regular), ("NaqiB", font_bold)):
         if name not in pdfmetrics.getRegisteredFontNames():
-            pdfmetrics.registerFont(TTFont(name, BytesIO(base64.b64decode(data))))
+            pdfmetrics.registerFont(TTFont(name, BytesIO(data)))
 
     width, height = A4
     margin = 52
@@ -1749,7 +1844,7 @@ def build_pdf(subject, sections, questions):
             pdf.setFont(font, size)
             pdf.drawString(x, y, group)
 
-    def paragraph(text, size=11.5, bold=False, color=(0, 0, 0), after=6, indent=0, bullet=False):
+    def paragraph(text, size=12, bold=False, color=(0, 0, 0), after=7, indent=0, bullet=False):
         lead = size * 1.75
         lines = wrap(text, size, usable - indent - (14 if bullet else 0), bold)
         for k, line in enumerate(lines):
@@ -1766,7 +1861,7 @@ def build_pdf(subject, sections, questions):
     def table(rows):
         cols = max(len(r) for r in rows)
         col_w = usable / cols
-        size, pad = 10, 5
+        size, pad = 11, 5
         lead = size * 1.6
         for r, row in enumerate(rows):
             cells = [wrap(row[c] if c < len(row) else "", size, col_w - 2 * pad, r == 0) for c in range(cols)]
@@ -1791,12 +1886,11 @@ def build_pdf(subject, sections, questions):
         state["y"] -= 10
 
     blue = (.12, .23, .54)
-    paragraph("NAQI — نَقِيّ", 22, True, blue, 4)
-    paragraph(subject or "تفريغ المحاضرة", 15, True, blue, 14)
+    paragraph("NAQI — نَقِيّ", 24, True, blue, 5)
+    paragraph(subject or "تفريغ المحاضرة", 17, True, blue, 16)
     for sec in sections:
         ensure(60)
-        paragraph(sec["title"], 14, True, blue, 0)
-        paragraph(sec["time"], 9.5, False, (.4, .4, .4), 6)
+        paragraph(sec["title"], 15, True, blue, 5)
         for kind, payload in sec["blocks"]:
             if kind == "table":
                 table(payload)
@@ -1835,8 +1929,7 @@ def _enhanced_body(job_id):
     if not job:
         return
     state = job.get("enh")
-    st.markdown('<div class="section-title">🎧 التسجيل المنقّى الكامل (بلا حديث جانبي)</div>', unsafe_allow_html=True)
-    st.markdown(ENH_LIST, unsafe_allow_html=True)
+    st.markdown('<div class="section-title">🎧 التسجيل المنقّى الكامل</div>', unsafe_allow_html=True)
     if state == "pending":
         st.info("جارٍ تجهيز التسجيل المنقّى... يظهر هنا تلقائياً خلال لحظات.")
         return
@@ -1846,7 +1939,7 @@ def _enhanced_body(job_id):
         return
     data = path.read_bytes()
     st.audio(data, format="audio/mpeg")
-    st.download_button("⬇ تنزيل التسجيل المنقّى", data, file_name="naqi_clean.mp3", mime="audio/mpeg", key="dl_clean")
+    st.download_button("⬇ تنزيل التسجيل المنقّى", data, file_name="naqi_clean.mp3", mime="audio/mpeg", key=f"dl_clean_{job_id}")
 
 
 def enhanced_section(job_id):
@@ -1873,8 +1966,9 @@ def show_results(job_id):
         st.error("تعذّر عرض هذه النتيجة. اضغط «تحليل جديد» ثم ارفع التسجيل من جديد.")
         with st.expander("التفاصيل التقنية"):
             st.code(repr(error))
-    if st.button("🔄 تحليل جديد", key="new_analysis"):
-        st.session_state["clear_job"] = True
+    if st.button("🔄 إزالة هذه النتيجة", key=f"new_analysis_{job_id}"):
+        remaining = [item for item in st.session_state.get("batch_job_ids", []) if item != job_id]
+        save_batch_ids(remaining)
         st.rerun()
 
 
@@ -1886,6 +1980,13 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 st.markdown(CSS, unsafe_allow_html=True)
+
+st.components.v1.html(
+    "<script>try{var d=window.parent.document;if(!window.parent.__naqiOnePlayer){window.parent.__naqiOnePlayer=1;"
+    "d.addEventListener('play',function(e){d.querySelectorAll('audio').forEach(function(a){if(a!==e.target){a.pause();}});},true);}}"
+    "catch(e){}</script>",
+    height=0,
+)
 
 # إخفاء أزرار الإدارة (Manage app وغيرها) عن الجميع. تظهر لصاحبة المشروع فقط عند فتح الرابط بـ ?owner=<المفتاح>
 # حيث المفتاح هو قيمة NAQI_OWNER_KEY المحفوظة في Secrets (لا تكتبيه في الكود).
@@ -1931,108 +2032,211 @@ def job_store():
 client = get_client(api_key)
 JOBS = job_store()
 
-def set_job_cookie(value):
-    """يحفظ رقم المهمة في كوكي المتصفح (بدل الاعتماد على الرابط وحده) فتبقى النتيجة بعد التحديث."""
+def set_batch_cookie(value):
+    """يحفظ قائمة أرقام التحليلات في كوكي المتصفح لتبقى بعد تحديث الصفحة."""
     age = 7200 if value else 0
     try:
         st.components.v1.html(
-            "<script>try{window.parent.document.cookie='naqi_job=" + (value or "")
-            + f"; max-age={age}; path=/; SameSite=Lax';" + "}catch(e){}</script>",
+            "<script>try{var d=window.parent.document;d.cookie='naqi_jobs=" + (value or "")
+            + f"; max-age={age}; path=/; SameSite=Lax';"
+            + "d.cookie='naqi_job=; max-age=0; path=/; SameSite=Lax';}catch(e){}</script>",
             height=0,
         )
     except Exception:
         pass
 
 
-try:
-    cookie_id = st.context.cookies.get("naqi_job")
-except Exception:
-    cookie_id = None
-if st.session_state.pop("clear_job", False):
-    st.session_state["ignore_cookie"] = cookie_id or ""
+def valid_job_ids(value):
+    """يستخرج أرقام التحليلات الصحيحة من الرابط أو الكوكي."""
+    return [part for part in re.split(r"[,\s]+", str(value or "")) if JOB_ID_RE.fullmatch(part)]
+
+
+def save_batch_ids(job_ids):
+    """يحفظ قائمة النتائج في جلسة المستخدم والرابط والكوكي."""
+    unique_ids = list(dict.fromkeys(job_ids))
+    st.session_state["batch_job_ids"] = unique_ids
+    if unique_ids:
+        st.query_params["jobs"] = ",".join(unique_ids)
+    elif "jobs" in st.query_params:
+        del st.query_params["jobs"]
     if "job" in st.query_params:
         del st.query_params["job"]
-    set_job_cookie(None)
-    cookie_id = None
-if cookie_id and cookie_id == st.session_state.get("ignore_cookie"):
-    cookie_id = None  # الكوكي القديم يبقى في اتصال الصفحة الحالية رغم مسحه
-url_id = st.query_params.get("job")
-job_id = url_id or cookie_id
-job = get_job(JOBS, job_id)
-if url_id and job is None:
-    st.warning("هذه النتيجة لم تعد محفوظة (تُحذف بعد ساعتين أو عند إعادة تشغيل الخدمة). ارفع التسجيل من جديد.")
-    del st.query_params["job"]
-if job is None and cookie_id:
-    set_job_cookie(None)  # كوكي قديم لنتيجة لم تعد موجودة
-elif job is not None and cookie_id != job["id"]:
-    set_job_cookie(job["id"])
-busy = bool(job and job["status"] == "running")
+    set_batch_cookie(",".join(unique_ids))
+
+
+try:
+    cookie_batch = st.context.cookies.get("naqi_jobs")
+    legacy_cookie = st.context.cookies.get("naqi_job")
+except Exception:
+    cookie_batch = None
+    legacy_cookie = None
+
+url_batch = st.query_params.get("jobs", "")
+legacy_url = st.query_params.get("job")
+restored_ids = valid_job_ids(url_batch) or valid_job_ids(cookie_batch)
+if not restored_ids:
+    restored_ids = valid_job_ids(legacy_url or legacy_cookie)
+
+if "batch_job_ids" not in st.session_state:
+    st.session_state["batch_job_ids"] = restored_ids
+elif restored_ids and not st.session_state["batch_job_ids"]:
+    st.session_state["batch_job_ids"] = restored_ids
+
+batch_job_ids = list(dict.fromkeys(
+    job_id for job_id in st.session_state.get("batch_job_ids", [])
+    if JOB_ID_RE.fullmatch(str(job_id))
+))
+
+# استعادة بصمات الملفات السابقة حتى لا يُرفع التسجيل نفسه مرة أخرى في الجلسة ذاتها.
+uploaded_audio_hashes = st.session_state.setdefault("uploaded_audio_hashes", {})
+for saved_id in batch_job_ids:
+    saved_job = get_job(JOBS, saved_id)
+    if saved_job and saved_job.get("fingerprint"):
+        uploaded_audio_hashes.setdefault(saved_job["fingerprint"], saved_job.get("name", "تسجيل سابق"))
+
+if batch_job_ids != st.session_state.get("batch_job_ids", []):
+    save_batch_ids(batch_job_ids)
+
+st.session_state.setdefault("upload_widget_version", 0)
 
 with st.container(key="upload_card"):
     st.markdown(UPLOAD_HEAD, unsafe_allow_html=True)
-    # بلا فلتر للصيغ: نفحص الصيغة بأنفسنا ونُظهر رسالة واضحة (رفض Streamlit الصامت كان يخفي السبب)
-    audio_file = st.file_uploader("اختيار التسجيل الصوتي", label_visibility="collapsed")
+    # يقبل ملفات متعددة؛ تُفحص الصيغة والحجم والمدة والتكرار قبل بدء أي تحليل.
+    audio_files = st.file_uploader(
+        "اختيار التسجيلات الصوتية",
+        accept_multiple_files=True,
+        label_visibility="collapsed",
+        key=f"audio_uploader_{st.session_state['upload_widget_version']}",
+    )
     st.markdown(UPLOAD_FOOT, unsafe_allow_html=True)
 
-subject = st.text_input(
-    "اسم المادة (اختياري)"
-)
+subject = st.text_input("اسم المادة (اختياري)")
 
-ready = False
-info = None
-suffix = ""
-if audio_file:
-    suffix = Path(audio_file.name).suffix.lower()
-    info = current_file_info(audio_file)
-    duration_label = fmt(info["duration"]) if info["duration"] else "غير معروفة"
+valid_uploads = []
+seen_fingerprints = {}
+if audio_files:
     st.markdown(
-        f'<div class="file-chip"><span class="ok">✅ تم استلام الملف</span>'
-        f'🎵 <b>{html.escape(info["name"])}</b> · {info["size_mb"]:.1f} MB · {duration_label}</div>',
+        f'<div class="section-title">📁 الملفات المختارة ({len(audio_files)})</div>',
         unsafe_allow_html=True,
     )
-    if suffix not in MIME:
-        st.error(f"صيغة الملف ({suffix or 'غير معروفة'}) غير مدعومة. الصيغ المدعومة: {FORMATS_TEXT}")
-    elif info["size_mb"] > MAX_MB:
-        st.error(f"حجم الملف يتجاوز الحد الأقصى ({MAX_MB} MB). قصّ التسجيل أو اضغطه.")
-    elif info["duration"] and info["duration"] > MAX_MINUTES * 60:
-        st.error(
-            f"مدة التسجيل {fmt(info['duration'])}، والحد الأقصى في النسخة الحالية "
-            f"{MAX_MINUTES} دقيقة. اختر تسجيلاً أقصر."
-        )
-    else:
-        ready = True
-        if suffix == ".wav" and info["size_mb"] > 15:
-            st.info("ملف WAV غير مضغوط وحجمه كبير. تحويله إلى MP3 أو M4A قبل الرفع يجعل رفعه أسرع بعدة أضعاف.")
-else:
-    st.session_state.pop("file_info", None)
+    for audio_file in audio_files:
+        info = current_file_info(audio_file)
+        name = html.escape(info["name"])
+        fingerprint = info["fingerprint"]
 
+        if fingerprint in seen_fingerprints:
+            st.warning(
+                f"الملف «{name}» مكرر في قائمة الرفع؛ تم استبعاد النسخة المكررة. "
+                f"الملف نفسه موجود باسم «{html.escape(seen_fingerprints[fingerprint])}»."
+            )
+            continue
+        seen_fingerprints[fingerprint] = info["name"]
+
+        if fingerprint in uploaded_audio_hashes:
+            previous_name = html.escape(uploaded_audio_hashes[fingerprint])
+            st.warning(
+                f"الملف «{name}» تم رفعه مسبقًا باسم «{previous_name}». "
+                "اختاري تسجيلًا آخر حتى لا تتم معالجته مرتين."
+            )
+            continue
+
+        suffix = Path(audio_file.name).suffix.lower()
+        errors = []
+        if suffix not in MIME:
+            errors.append(f"صيغة الملف غير مدعومة ({suffix or 'غير معروفة'}). الصيغ المدعومة: {FORMATS_TEXT}.")
+        if info["size_mb"] > MAX_MB:
+            errors.append(f"حجم الملف يتجاوز الحد الأقصى ({MAX_MB} MB).")
+        if info["duration"] and info["duration"] > MAX_MINUTES * 60:
+            errors.append(
+                f"مدة التسجيل {fmt(info['duration'])}، والحد الأقصى في النسخة الحالية "
+                f"{MAX_MINUTES} دقيقة."
+            )
+
+        duration_label = fmt(info["duration"]) if info["duration"] else "غير معروفة"
+        if errors:
+            st.error(f"🎵 {name}: " + " ".join(errors))
+            continue
+
+        st.markdown(
+            f'<div class="file-chip"><span class="ok">✅ جاهز للتحليل</span>'
+            f'🎵 <b>{name}</b> · {info["size_mb"]:.1f} MB · {duration_label}</div>',
+            unsafe_allow_html=True,
+        )
+        valid_uploads.append((audio_file, info, suffix))
+        if suffix == ".wav" and info["size_mb"] > 15:
+            st.info(
+                f"ملف WAV «{name}» غير مضغوط وحجمه كبير. تحويله إلى MP3 أو M4A قبل الرفع "
+                "يجعل رفعه أسرع بعدة أضعاف."
+            )
+
+run_label = "💧 ابدأ تنقية التسجيل" if len(valid_uploads) == 1 else f"💧 ابدأ تنقية {len(valid_uploads)} تسجيلات"
 run_analysis = st.button(
-    "💧 ابدأ تنقية المحاضرة", type="primary", disabled=not ready or busy
+    run_label,
+    type="primary",
+    disabled=not valid_uploads,
 )
 
-if run_analysis and ready:
-    st.session_state.pop("play_key", None)
-    job_id = start_job(
-        JOBS, client, audio_file.getvalue(), audio_file.name, suffix, subject, info["duration"]
-    )
-    st.query_params["job"] = job_id  # الرقم في الرابط يعيد النتيجة بعد التحديث
-    set_job_cookie(job_id)
-    job = JOBS[job_id]
+if run_analysis and valid_uploads:
+    st.session_state.pop("active_clip", None)
+    new_job_ids = []
+    for audio_file, info, suffix in valid_uploads:
+        audio_bytes = audio_file.getvalue()
+        job_id = start_job(
+            JOBS,
+            client,
+            audio_bytes,
+            audio_file.name,
+            suffix,
+            subject,
+            info["duration"],
+            fingerprint=info["fingerprint"],
+        )
+        new_job_ids.append(job_id)
+        uploaded_audio_hashes[info["fingerprint"]] = info["name"]
 
-if job:
-    try:
-        if job["status"] == "running":
-            job_status_panel(job["id"])
+    save_batch_ids(batch_job_ids + new_job_ids)
+    # نبدّل مفتاح أداة الرفع بعد الإرسال لتفريغ الاختيارات السابقة تلقائيًا.
+    st.session_state["upload_widget_version"] += 1
+    st.rerun()
+
+# عرض كل ملف ومهمته ونتيجته بصورة مستقلة، مع مفاتيح واجهة مختلفة لكل تسجيل.
+if batch_job_ids:
+    st.markdown('<div class="section-title">💧 تحليلاتك ونتائجك</div>', unsafe_allow_html=True)
+    st.caption(f"عدد التسجيلات في القائمة: {len(batch_job_ids)}")
+    missing_jobs = 0
+    for index, current_job_id in enumerate(batch_job_ids, start=1):
+        current_job = get_job(JOBS, current_job_id)
+        if current_job is None:
+            missing_jobs += 1
+            continue
+
+        if current_job["status"] == "running":
+            if current_job.get("stage") == "queued":
+                status_label = "في قائمة الانتظار"
+            else:
+                status_label = "قيد المعالجة"
+        elif current_job["status"] == "done":
+            status_label = "اكتمل التحليل"
         else:
-            show_results(job["id"])
-            enhanced_section(job["id"])
-    except Exception as error:
-        import traceback
+            status_label = "تعذّر التحليل"
 
-        st.error("تعذّر عرض الصفحة. اضغط «تحليل جديد» أو حدّث الصفحة.")
-        with st.expander("التفاصيل التقنية"):
-            st.code(traceback.format_exc())
-        if st.button("🔄 تحليل جديد", key="reset_after_error"):
-            st.session_state["clear_job"] = True
-            st.rerun()
+        heading = f"{index}. 🎵 {current_job.get('name', 'تسجيل صوتي')} — {status_label}"
+        with st.container(key=f"job_card_{current_job_id}"):
+            st.markdown(f'<div class="section-title">{html.escape(heading)}</div>', unsafe_allow_html=True)
+            try:
+                if current_job["status"] == "running":
+                    job_status_panel(current_job_id)
+                else:
+                    show_results(current_job_id)
+                    enhanced_section(current_job_id)
+            except Exception as error:
+                import traceback
+                st.error("تعذّر عرض هذه النتيجة. يمكنك إعادة رفع التسجيل من جديد.")
+                with st.expander("التفاصيل التقنية"):
+                    st.code(traceback.format_exc())
 
+    if missing_jobs:
+        st.warning(
+            f"تعذّر استعادة {missing_jobs} نتيجة من القائمة؛ قد تكون انتهت مدة حفظها "
+            "أو أُعيد تشغيل الخادم."
+        )
