@@ -18,18 +18,20 @@ from pathlib import Path
 import streamlit as st
 
 # ---------------- إعدادات التطبيق ----------------
-MODEL = os.environ.get("NAQI_MODEL", "gemini-3.8-flash")
-FALLBACK_MODEL = os.environ.get("NAQI_FALLBACK_MODEL", "gemini-3.6-flash")
-FALLBACK_MODEL_2 = os.environ.get("NAQI_FALLBACK_MODEL_2", "gemini-2.5-flash")
-FALLBACK_MODEL_3 = os.environ.get("NAQI_FALLBACK_MODEL_3", "gemini-2.5-flash-lite")
-MODELS = list(dict.fromkeys(m for m in (MODEL, FALLBACK_MODEL, FALLBACK_MODEL_2, FALLBACK_MODEL_3) if m))
+MODELS = list(dict.fromkeys(m for m in (
+    os.environ.get("NAQI_MODEL", "gemini-3.8-flash"),
+    os.environ.get("NAQI_FALLBACK_MODEL", "gemini-3.6-flash"),
+    os.environ.get("NAQI_FALLBACK_MODEL_2", "gemini-3.5-flash"),
+    os.environ.get("NAQI_FALLBACK_MODEL_3", "gemini-3.5-flash-lite"),
+) if m))
+MAX_RPM = int(os.environ.get("NAQI_RPM", "10"))  # طلبات في الدقيقة لكل مفتاح؛ ارفعه إذا فعّلت الخطة المدفوعة
 MAX_MB = 100
 MAX_MINUTES = 180
 MAX_RETRIES = 7
-TIMEOUT_MS = 120_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
+TIMEOUT_MS = 200_000      # مهلة كل طلب إلى Gemini (بالملي ثانية) حتى لا يعلق للأبد
 JOB_DEADLINE_S = 300     # أقصى انتظار للمحاولة الأولى (ليس الزمن المعتاد)
 RETRY_DEADLINE_S = 180   # أقصى انتظار لإعادة تحليل الأجزاء التي فشلت
-CHUNK_S = 360            # طول كل جزء يُحلَّل بالتوازي (6 دقائق)
+CHUNK_S = 600            # طول كل جزء يُحلَّل بالتوازي (10 دقائق): طلبات أقل = حصة أقل
 MAX_PARALLEL = 6         # أقصى عدد أجزاء تُرسل معاً
 MAX_ATTEMPTS = 8         # محاولات كل جزء قبل اعتباره فاشلاً
 MAX_REQUESTS_AT_ONCE = 8 # أقصى طلبات متزامنة إلى Gemini من كل المستخدمين معاً     # أقصى زمن كلي للمعالجة قبل إظهار الخطأ
@@ -90,6 +92,29 @@ EXAMPLE = (
 )
 
 
+class TokenBucket:
+    """يوزّع الطلبات على الدقيقة فلا تتجاوز حد Gemini المجاني (سبب أخطاء 429 عند تعدد الملفات)."""
+
+    def __init__(self, per_minute, burst=4):
+        self.rate = max(per_minute, 1) / 60.0
+        self.burst = float(burst)
+        self.tokens = float(burst)
+        self.last = time.time()
+        self.lock = threading.Lock()
+
+    def take(self):
+        while True:
+            with self.lock:
+                now = time.time()
+                self.tokens = min(self.burst, self.tokens + (now - self.last) * self.rate)
+                self.last = now
+                if self.tokens >= 1:
+                    self.tokens -= 1
+                    return
+                wait = (1 - self.tokens) / self.rate
+            time.sleep(min(wait, 5) + 0.05)
+
+
 @st.cache_resource(show_spinner=False)
 def get_runtime():
     """حالة مشتركة بين كل المستخدمين: بوابة الطلبات، ونماذج مشغولة مؤقتاً، ونماذج غير موجودة."""
@@ -98,11 +123,72 @@ def get_runtime():
         "ffmpeg": threading.BoundedSemaphore(2),
         "slots": threading.BoundedSemaphore(MAX_ACTIVE_JOBS),
         "cool": {},
+        "kcool": {},
         "dead": set(),
+        "rr": [0],
+        "bucket": {},
     }
 
 
 RUNTIME = get_runtime()
+
+
+def retry_delay_of(message):
+    match = re.search(r"retry(?:delay)?['\"]?\D{0,12}(\d+(?:\.\d+)?)\s*s", message, re.I)
+    return float(match.group(1)) if match else None
+
+
+def is_quota_error(message):
+    low = message.lower()
+    return "429" in low or "resource_exhausted" in low or "quota" in low
+
+
+class _Models:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def generate_content(self, model, contents, config=None):
+        return self.owner.generate(model, contents, config)
+
+
+class MultiClient:
+    """عدة مفاتيح Gemini: إن استُنفدت حصة مفتاح ينتقل الطلب إلى التالي. وعدد الطلبات في الدقيقة منظَّم."""
+
+    def __init__(self, clients):
+        self.clients = clients
+        self.models = _Models(self)
+        self.files = clients[0].files
+        key = len(clients)
+        if key not in RUNTIME["bucket"]:
+            RUNTIME["bucket"][key] = TokenBucket(MAX_RPM * key, burst=min(4 * key, 12))
+        self.bucket = RUNTIME["bucket"][key]
+
+    def generate(self, model, contents, config):
+        count = len(self.clients)
+        start = RUNTIME["rr"][0] % count
+        RUNTIME["rr"][0] += 1
+        last = None
+        now = time.time()
+        for step in range(count):
+            idx = (start + step) % count
+            if RUNTIME["kcool"].get((idx, model), 0) > now:
+                continue
+            self.bucket.take()
+            try:
+                return self.clients[idx].models.generate_content(model=model, contents=contents, config=config)
+            except Exception as error:
+                message = str(error)
+                if not is_quota_error(message):
+                    raise
+                daily = any(w in message.lower() for w in ("perday", "per day", "daily"))
+                wait = 3600 if daily else min(retry_delay_of(message) or 30, 90)
+                RUNTIME["kcool"][(idx, model)] = time.time() + wait
+                last = error
+        expiry = [t for (i, m), t in RUNTIME["kcool"].items() if m == model]
+        RUNTIME["cool"][model] = min(expiry) if expiry else time.time() + 30
+        if last is not None:
+            raise last
+        raise RuntimeError(f"429 RESOURCE_EXHAUSTED: quota exhausted for {model} on all keys")
 
 
 # ---------------- أدوات مساعدة ----------------
@@ -387,14 +473,26 @@ def analyze_chunk(client, data, prompt, max_seconds, log, tag, deadline, suffix=
                     continue
                 attempts += 1
                 lowered = last_error.lower()
-                if "404" in lowered or "not found" in lowered or "not supported" in lowered:
-                    RUNTIME["dead"].add(model)  # النموذج غير متاح لهذا المفتاح: لا نعيد المحاولة معه
+                gone = ("404" in lowered or "not found" in lowered or "not supported" in lowered
+                        or "no longer available" in lowered)
+                if gone:
+                    RUNTIME["dead"].add(model)  # النموذج غير متاح لهذا المفتاح: لا نعيد المحاولة معه أبداً
+                elif is_quota_error(last_error):
+                    RUNTIME["cool"].setdefault(model, time.time() + 30)
                 elif is_temporary_api_error(error):
-                    RUNTIME["cool"][model] = time.time() + 40  # نريحه قليلاً ونجرب غيره
-                if "429" in lowered or "resource_exhausted" in lowered:
-                    time.sleep(10 + 6 * random.random())  # حد الاستخدام يُعاد ضبطه كل دقيقة
-                elif is_temporary_api_error(error):
+                    RUNTIME["cool"][model] = time.time() + 40
                     time.sleep(min(3 * 2 ** (attempts - 1), 20) * (0.7 + 0.6 * random.random()))
+                    continue
+                # هل بقي نموذج صالح الآن؟ إن لا، ننتظر انتهاء أقصر فترة راحة (أو نفشل فوراً إذا كانت الحصة اليومية منتهية)
+                now = time.time()
+                alive = [m for m in MODELS if m not in RUNTIME["dead"]]
+                if not alive:
+                    raise RuntimeError("لا يوجد نموذج متاح لهذا المفتاح. " + last_error[:200])
+                if all(RUNTIME["cool"].get(m, 0) > now for m in alive):
+                    soonest = min(RUNTIME["cool"][m] for m in alive) - now
+                    if soonest > 600:
+                        raise RuntimeError("QUOTA: " + last_error[:300])
+                    time.sleep(min(max(soonest, 2), 30) + random.random())
         raise RuntimeError(last_error or "انتهت مهلة التحليل")
     finally:
         if uploaded is not None:
@@ -576,6 +674,7 @@ def process(client, audio_bytes, suffix, subject, duration=None, stage_callback=
             return {
                 "status": "error",
                 "message": "تعذّرت معالجة التسجيل حالياً. يرجى المحاولة بعد قليل.",
+                "quota": is_quota_error(last_error) or last_error.startswith("QUOTA"),
                 "detail": last_error,
             }
 
@@ -686,6 +785,34 @@ def note_log(job, message):
         job["busy_at"] = time.time()
 
 
+def _cache_path(job):
+    return JOB_DIR / f"cache_{job.get('fkey')}.json" if job.get("fkey") else None
+
+
+def load_cached_result(job):
+    path = _cache_path(job)
+    try:
+        if path and path.exists():
+            result = json.loads(path.read_text(encoding="utf-8"))
+            if result.get("status") == "ok" and result.get("segments"):
+                job["log"].append("نتيجة محفوظة لهذا الملف")
+                return result
+    except Exception:
+        pass
+    return None
+
+
+def save_cached_result(job, result):
+    path = _cache_path(job)
+    try:
+        # لا نحفظ نتيجة ناقصة (فيها أجزاء لم تكتمل)
+        if path and result.get("status") == "ok" and result.get("segments") and not result.get("missing"):
+            JOB_DIR.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def run_job(job, client):
     """تعمل في خيط خلفي: لا تستخدم st هنا أبداً. تنتظر دورها إن كانت هناك تحليلات أخرى جارية."""
     job["stage"] = "queued"
@@ -693,12 +820,15 @@ def run_job(job, client):
     try:
         job["started"] = time.time()
         job["stage"] = "preparing"
-        result = process(
-            client, job_audio(job), job["suffix"], job["subject"], job["duration"],
-            stage_callback=lambda s: job.update(stage=s),
-            progress_callback=lambda d, t: job.update(chunks_done=d, chunks_total=t),
-            log_callback=lambda m: note_log(job, m),
-        )
+        result = load_cached_result(job)  # الملف نفسه حُلّل من قبل: نعيد نتيجته بلا استهلاك حصة
+        if result is None:
+            result = process(
+                client, job_audio(job), job["suffix"], job["subject"], job["duration"],
+                stage_callback=lambda s: job.update(stage=s),
+                progress_callback=lambda d, t: job.update(chunks_done=d, chunks_total=t),
+                log_callback=lambda m: note_log(job, m),
+            )
+            save_cached_result(job, result)
     except Exception as error:
         result = {"status": "error", "message": "حدث خطأ غير متوقع.", "detail": str(error)}
     finally:
@@ -765,7 +895,7 @@ def get_job(jobs, job_id):
 def purge_jobs(jobs):
     try:
         for path in JOB_DIR.glob("*"):
-            if time.time() - path.stat().st_mtime > JOB_TTL_S:
+            if time.time() - path.stat().st_mtime > (86400 if path.name.startswith("cache_") else JOB_TTL_S):
                 path.unlink(missing_ok=True)
     except Exception:
         pass
@@ -976,7 +1106,8 @@ bdi { unicode-bidi: isolate; display: inline-block; max-width: 100%; }
 .st-key-upload_card:hover { box-shadow: 0 0 34px rgba(79,216,255,.65), inset 0 0 36px rgba(79,216,255,.16); }
 .up-head, .stMarkdown .up-head { text-align: center !important; display: flex; flex-direction: column; align-items: center; width: 100%; }
 .stMarkdown .up-head h2, .stMarkdown .up-head p { text-align: center !important; width: 100%; margin-left: auto; margin-right: auto; }
-.up-head .pill { align-self: center; }
+.up-head .pills { display: flex; flex-direction: row; flex-wrap: nowrap; justify-content: center; align-items: center; gap: .4rem; width: 100%; }
+.up-head .pills .pill { margin: .2rem 0 .8rem; padding: .4rem .9rem; white-space: nowrap; flex: 0 0 auto; }
 .up-head svg { filter: drop-shadow(0 0 14px rgba(90,170,255,.6)); }
 .up-head h2 { color: #fff; font-size: 1.7rem; font-weight: 800; margin: .5rem 0 .25rem; padding: 0; line-height: 1.4; }
 .up-head p { color: #aebfe6; font-weight: 400; opacity: .8; margin: 0 0 .9rem; font-size: .88rem; }
@@ -1129,8 +1260,8 @@ HEADER = (
 UPLOAD_HEAD = (
     f'<div class="up-head">{CLOUD_ICON}<h2>ارفع تسجيلك الصوتي هنا</h2>'
     '<p>أو اسحب الملف وأفلته في هذه المنطقة</p>'
-    f'<span class="pill">M4A {NOTE_ICON}</span><span class="pill">WAV {BARS_ICON}</span>'
-    f'<span class="pill">MP3 {NOTE_ICON}</span></div>'
+    f'<div class="pills"><span class="pill">M4A {NOTE_ICON}</span><span class="pill">WAV {BARS_ICON}</span>'
+    f'<span class="pill">MP3 {NOTE_ICON}</span></div></div>'
 )
 UPLOAD_FOOT = (
     f'<div class="limit-note">الحد الأقصى {MAX_MB} ميجا للملف، وحتى {MAX_FILES} ملفات معاً</div>'
@@ -1969,11 +2100,26 @@ div[class*="stale-element-ui"] ~ a[href*="share.streamlit.io"], a[href*="share.s
     )
 st.markdown(HEADER, unsafe_allow_html=True)
 
-try:
-    api_key = os.environ.get("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY")
-except Exception:
-    api_key = os.environ.get("GEMINI_API_KEY")
-if not api_key:
+def load_keys():
+    """GEMINI_API_KEY، وبشكل اختياري GEMINI_API_KEY_2 … _6 أو GEMINI_API_KEYS مفصولة بفواصل (مفاتيح من مشاريع مختلفة)."""
+    names = ["GEMINI_API_KEY"] + [f"GEMINI_API_KEY_{i}" for i in range(2, 7)] + ["GEMINI_API_KEYS"]
+    found = []
+    for name in names:
+        value = os.environ.get(name)
+        if not value:
+            try:
+                value = st.secrets.get(name)
+            except Exception:
+                value = None
+        for part in str(value or "").split(","):
+            part = part.strip()
+            if part and part not in found:
+                found.append(part)
+    return found
+
+
+api_keys = load_keys()
+if not api_keys:
     st.error("مفتاح Gemini غير مضبوط. أضف GEMINI_API_KEY في إعدادات Secrets في Streamlit.")
     st.stop()
 
@@ -1992,7 +2138,7 @@ def job_store():
     return {}
 
 
-client = get_client(api_key)
+client = MultiClient([get_client(k) for k in api_keys])
 JOBS = job_store()
 
 def set_job_cookie(value):
@@ -2162,5 +2308,4 @@ elif jobs_now:
 
 if jobs_now:
     if st.button("🔄 تحليل جديد", key="new_analysis_all"):
-        st.session_state["clear_job"] = True
-        st.rerun()
+ 
